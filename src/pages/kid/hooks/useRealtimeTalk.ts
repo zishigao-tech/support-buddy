@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { buildVoiceDialogInstructions } from '@/config/childPrompt';
+import { getActiveChildName } from '@/config/childProfiles';
 import type { AgeProfile } from '@/config/ageProfile';
 import type { KidChatMessage } from '@/config/kidChatHistory';
 import type { KidMemory } from '@/config/kidMemory';
+import { getEnabledPromptCues } from '@/config/learnerMemory';
 import { dialogEnabled, dialogVoiceFor, loadSpeechConfig } from '@/config/speechConfig';
 import { dialogSupported, RealtimeDialogTurn, type DialogHistoryTurn } from '@/lib/speech/realtimeDialog';
 import type { SpeechRecognizer } from '@/lib/speech';
@@ -81,6 +83,7 @@ export function useRealtimeTalk(options: RealtimeTalkOptions) {
               companionPrompt: opts.companion.member.customPrompt,
               profile: opts.profile,
               memory: opts.memory,
+              learningCues: getEnabledPromptCues(getActiveChildName(), 3),
             }),
             voice: dialogVoiceFor(config, id),
             history: toDialogHistory(opts.messagesRef.current),

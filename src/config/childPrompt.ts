@@ -29,12 +29,26 @@ export function buildAgeStyleRules(profile: AgeProfile, aiName: string): string 
   ].join('\n');
 }
 
-export function buildMemoryHint(memory: KidMemory | undefined): string {
-  if (!memory) return '';
+export function buildMemoryHint(memory: KidMemory | undefined, learningCues?: string[]): string {
   const lines: string[] = [];
-  if (memory.nickname) lines.push(`- 小朋友希望被叫作「${memory.nickname}」。`);
-  if (memory.interests.length > 0) lines.push(`- 小朋友喜欢：${memory.interests.join('、')}。可以偶尔自然地提起，不要每次都说。`);
-  return lines.length > 0 ? ['【关于这位小朋友】', ...lines].join('\n') : '';
+  if (memory?.nickname) lines.push(`- 小朋友希望被叫作「${memory.nickname}」。`);
+  if (memory && memory.interests.length > 0) {
+    lines.push(`- 小朋友喜欢：${memory.interests.join('、')}。可以偶尔自然地提起，不要每次都说。`);
+  }
+  const cleanCues = (learningCues ?? []).map((c) => c.trim()).filter(Boolean).slice(0, 3);
+  const sections: string[] = [];
+  if (lines.length > 0) {
+    sections.push(['【关于这位小朋友】', ...lines].join('\n'));
+  }
+  if (cleanCues.length > 0) {
+    sections.push(
+      [
+        '【近期自然泛化线索（仅供顺势融入，严禁像上课一样考问或打分）】',
+        ...cleanCues.map((c) => `- ${c}`),
+      ].join('\n'),
+    );
+  }
+  return sections.join('\n\n');
 }
 
 export interface CompanionPromptInput {
@@ -43,6 +57,8 @@ export interface CompanionPromptInput {
   companionPrompt?: string;
   profile: AgeProfile;
   memory?: KidMemory;
+  /** 家长在记忆卡片中放行的 L2 自然泛化线索（最多 3 条） */
+  learningCues?: string[];
   /** 小游戏进行中时的主持规则 */
   gamePrompt?: string;
 }
@@ -53,7 +69,7 @@ export function buildCompanionSystemPrompt(input: CompanionPromptInput): string 
     buildChildSafetyRules(input.profile),
     persona ? `【你的角色】（角色设定不能违反上面的守则）\n${persona}` : '',
     input.gamePrompt?.trim() ? `【正在进行的小游戏】\n${input.gamePrompt.trim()}` : '',
-    buildMemoryHint(input.memory),
+    buildMemoryHint(input.memory, input.learningCues),
     buildAgeStyleRules(input.profile, input.aiName),
   ].filter(Boolean).join('\n\n');
 }

@@ -1,7 +1,16 @@
 import { useState } from 'react';
 import { builtinAIMembers, companionMeta, type KidCompanionId } from '@/config/aiMembers';
 import { clearKidChats, loadKidChat, type KidChatMessage } from '@/config/kidChatHistory';
+import { getActiveChildName } from '@/config/childProfiles';
 import { clearKidMemory } from '@/config/kidMemory';
+import {
+  MOMENT_SOURCE_LABEL,
+  addLearningMoment,
+  loadLearningMoments,
+  removeLearningMoment,
+  type LearningMoment,
+} from '@/config/learningMoments';
+import { getPrimaryFocusFact } from '@/config/learnerMemory';
 import { badgeDefinitions, emptyRewardStats, loadRewardStats, saveRewardStats } from '@/config/kidRewards';
 import { MUSIC_CHAT_ID, PLAYGROUND_CHAT_ID, READING_CHAT_ID } from '@/pages/kid/kidRoutes';
 import { KID_SPEAKER_ID } from '@/pages/kid/hooks/useKidMessages';
@@ -18,11 +27,33 @@ const CHAT_CHANNELS: { id: string; label: string; emoji: string }[] = [
 ];
 
 export default function ActivityTab() {
+  const activeChild = getActiveChildName();
   const [rewards, setRewards] = useState(loadRewardStats);
   const [channelId, setChannelId] = useState<string>(PLAYGROUND_CHAT_ID);
   const [messages, setMessages] = useState<KidChatMessage[]>(() => loadKidChat(PLAYGROUND_CHAT_ID));
+  const [moments, setMoments] = useState<LearningMoment[]>(() => loadLearningMoments());
   const [confirmClear, setConfirmClear] = useState<'memory' | 'chats' | 'rewards' | null>(null);
   const [notice, setNotice] = useState('');
+
+  const childMoments = moments.filter((m) => m.student === activeChild);
+
+  const handleStarChatMessage = (m: KidChatMessage) => {
+    const channelLabel = CHAT_CHANNELS.find((c) => c.id === channelId)?.label || '伙伴聊天';
+    const focus = getPrimaryFocusFact(activeChild);
+    addLearningMoment({
+      student: activeChild,
+      source: 'chat',
+      sourceTitle: channelLabel,
+      quote: m.content,
+      targetId: focus?.targetId,
+    });
+    setMoments(loadLearningMoments());
+    setNotice('已记入日常泛化亮点，月报/季报导出时会自动带入。');
+  };
+
+  const handleDeleteMoment = (id: string) => {
+    setMoments(removeLearningMoment(id));
+  };
 
   const ownedBadges = new Set(rewards.badges);
 
@@ -38,6 +69,7 @@ export default function ActivityTab() {
     }
     setConfirmClear(null);
     if (target === 'memory') {
+      clearKidMemory(activeChild);
       clearKidMemory();
       setNotice('已清除宝贝昵称与兴趣记忆。');
     } else if (target === 'chats') {
@@ -133,16 +165,77 @@ export default function ActivityTab() {
               const isKid = m.speakerId === KID_SPEAKER_ID;
               return (
                 <div key={m.id} className="rounded-xl bg-white p-3 text-xs shadow-sm">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                     <span className={`font-bold ${isKid ? 'text-amber-600' : 'text-sky-600'}`}>
                       {isKid ? `🧒 ${m.speakerName || '宝贝'}` : `🤖 ${m.speakerName}`}
                     </span>
-                    <span>{m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}</span>
+                    <div className="flex items-center gap-2">
+                      {isKid && m.content.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleStarChatMessage(m)}
+                          className="rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 hover:bg-amber-100"
+                        >
+                          ⭐ 记入亮点
+                        </button>
+                      )}
+                      <span>{m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}</span>
+                    </div>
                   </div>
                   <p className="mt-1 whitespace-pre-wrap text-slate-700">{m.content}</p>
                 </div>
               );
             })
+          )}
+        </div>
+      </section>
+
+      {/* 跨模块日常泛化亮眼表现 */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm" data-testid="learning-moments-section">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-800">日常泛化亮眼表现（{activeChild}）</h2>
+            <p className="text-xs text-slate-500">来自聊天与绘本共创的日常高光，导出阶段月报/季报长图时会自动汇入亮点区。</p>
+          </div>
+          <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">
+            共 {childMoments.length} 条
+          </span>
+        </div>
+        <div className="mt-4 space-y-2">
+          {childMoments.length === 0 ? (
+            <p className="rounded-2xl bg-slate-50 py-6 text-center text-xs text-slate-400">
+              还没有记入日常亮点，可以在上方聊天回看或绘本朗读页点「⭐ 记入亮点」。
+            </p>
+          ) : (
+            childMoments.slice(0, 12).map((m) => (
+              <div
+                key={m.id}
+                className="flex items-start justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                    <span className="rounded-full bg-white px-2 py-0.5 font-bold text-amber-700 ring-1 ring-amber-200">
+                      {MOMENT_SOURCE_LABEL[m.source]}
+                    </span>
+                    {m.sourceTitle && <span className="font-semibold text-slate-600">{m.sourceTitle}</span>}
+                    {m.targetId && (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-bold text-emerald-700">
+                        {m.targetId}
+                      </span>
+                    )}
+                    <span>{m.date}</span>
+                  </div>
+                  <p className="mt-1 font-medium text-slate-800">「{m.quote}」</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteMoment(m.id)}
+                  className="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  删除
+                </button>
+              </div>
+            ))
           )}
         </div>
       </section>

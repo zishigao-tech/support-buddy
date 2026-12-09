@@ -18,6 +18,7 @@ import { getExpressionTarget } from './expressionTargets';
 import { getCognitionTarget } from './cognitionTargets';
 import { getChainTarget } from './chainTargets';
 import type { DeliveryCardTheme } from './deliveryCard';
+import type { LearningMoment } from './learningMoments';
 
 export type SummaryRange = '30d' | '90d' | 'all';
 
@@ -128,6 +129,7 @@ export function buildSummaryReportData(
     range?: SummaryRange;
     teacherSignature?: string;
     showSignature?: boolean;
+    moments?: LearningMoment[];
     now?: Date;
   },
 ): SummaryReportData {
@@ -224,6 +226,29 @@ export function buildSummaryReportData(
     const quoteSession = [...inRange].reverse().find((s) => s.highlight.trim());
     if (quoteSession) {
       highlights.push(`孩子闪光原话：「${quoteSession.highlight.trim()}」`);
+    }
+  }
+
+  // 汇入跨模块日常泛化亮眼表现（最多补入 2 条，总数不超过 4 条）
+  if (opts.moments && opts.moments.length > 0) {
+    const cutoff =
+      range === 'all'
+        ? ''
+        : todayIso(new Date(now.getTime() - (range === '30d' ? 30 : 90) * 86400 * 1000));
+    const sourceLabel: Record<LearningMoment['source'], string> = {
+      chat: '伙伴聊天',
+      storybook: '绘本魔法屋',
+      game: '合作小游戏',
+      draw: '魔法画室',
+    };
+    const inWindow = opts.moments
+      .filter((m) => m.student === student && (!cutoff || m.date >= cutoff))
+      .slice(0, 2);
+    for (const m of inWindow) {
+      if (highlights.length >= 4) break;
+      const src = sourceLabel[m.source] ?? '日常互动';
+      const tag = m.targetId ? `${src}·${m.targetId}` : src;
+      highlights.push(`日常泛化（${tag}）：「${m.quote}」`);
     }
   }
 

@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { buildLivingBookSuggestion } from '@/config/adaptiveGen';
+import { getPrimaryFocusFact } from '@/config/learnerMemory';
+import { EXPRESSION_MODULE } from '@/config/lessonModules';
+import { dttNextUp } from '@/config/nextUp';
 import {
   DEFAULT_ART_STYLE,
   KID_ART_STYLES,
@@ -29,12 +33,24 @@ export default function KidStorybookCreate() {
   const navigate = useNavigate();
   const location = useLocation();
   const initialArtwork = (location.state as { fromArtwork?: KidArtworkRecord } | null)?.fromArtwork || null;
-  const { memory, voice } = useKid();
+  const { activeChild, memory, voice } = useKid();
   const readAloud = useReadAloud();
   const authorName = memory.nickname || '小作家';
 
+  const livingSuggestion = useMemo(() => {
+    const focus = getPrimaryFocusFact(activeChild);
+    const fallbackNext = focus?.targetName ? null : dttNextUp(EXPRESSION_MODULE, activeChild);
+    return buildLivingBookSuggestion({
+      interests: memory.interests,
+      focusTargetId: focus?.targetId ?? (fallbackNext?.meta || undefined),
+      focusTargetName: focus?.targetName ?? (fallbackNext && fallbackNext.label !== '全部练稳了' ? fallbackNext.label : undefined),
+      latestStuck: focus?.latestStuck,
+    });
+  }, [activeChild, memory.interests]);
+
   // 阶段 1：设定主角与封面
   const [phase, setPhase] = useState<'setup' | 'pages'>('setup');
+  const [learningGoalHint, setLearningGoalHint] = useState('');
   const [selectedCoverArtwork, setSelectedCoverArtwork] = useState<KidArtworkRecord | null>(initialArtwork);
   const [artworks, setArtworks] = useState<KidArtworkRecord[]>([]);
   const [heroName, setHeroName] = useState(() =>
@@ -91,6 +107,7 @@ export default function KidStorybookCreate() {
         idea: idea.trim(),
         heroName: heroName.trim() || '小主角',
         style,
+        learningGoalHint: learningGoalHint || undefined,
       });
       setTitle(plan.title);
       setHeroDesc(plan.heroDesc);
@@ -138,6 +155,7 @@ export default function KidStorybookCreate() {
         pageNumber: nextNum,
         priorPages: pages.map((p) => ({ pageNumber: p.pageNumber, storyText: p.storyText })),
         kidIdea: trimmed,
+        learningGoalHint: learningGoalHint || undefined,
       });
 
       setBusyMessage(`正在为第 ${nextNum} 页绘制插画（保持主角形象一致）……`);
@@ -219,6 +237,37 @@ export default function KidStorybookCreate() {
           </div>
 
           <div className="rounded-[32px] bg-white p-6 shadow-md space-y-5">
+            {livingSuggestion && (
+              <div
+                data-testid="living-book-suggestion"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-emerald-200 bg-emerald-50/70 p-4"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                      🎯 定制泛化绘本
+                    </span>
+                    <span className="text-xs font-bold text-emerald-800">{livingSuggestion.badgeLabel}</span>
+                  </div>
+                  <div className="text-sm font-bold text-slate-800">{livingSuggestion.idea}</div>
+                  {learningGoalHint && (
+                    <div className="text-xs font-semibold text-emerald-700">✓ 已启用：4 页剧情将自然融入当前泛化目标</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeroName(livingSuggestion.heroName);
+                    setIdea(livingSuggestion.idea);
+                    setLearningGoalHint(livingSuggestion.goalHint);
+                  }}
+                  className="flex h-12 shrink-0 items-center rounded-2xl bg-emerald-500 px-4 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-600"
+                >
+                  {learningGoalHint ? '✨ 重新套用' : '✨ 一键定制'}
+                </button>
+              </div>
+            )}
+
             {selectedCoverArtwork && (
               <div
                 data-testid="selected-artwork-cover-banner"

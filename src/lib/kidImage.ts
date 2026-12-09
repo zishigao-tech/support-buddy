@@ -135,6 +135,7 @@ export async function planStorybookCover(input: {
   idea: string;
   heroName: string;
   style: ArtStyleId;
+  learningGoalHint?: string;
 }): Promise<StoryCoverPlan> {
   const profile = loadAgeProfile();
   const fallback = { idea: input.idea, heroName: input.heroName };
@@ -158,6 +159,7 @@ export async function planStorybookPage(input: {
   pageNumber: number;
   priorPages: Array<{ pageNumber: number; storyText: string }>;
   kidIdea: string;
+  learningGoalHint?: string;
 }): Promise<StoryPagePlan> {
   const profile = loadAgeProfile();
   if (!isTauri) {

@@ -244,9 +244,11 @@ export function buildCoverPlanPrompt(input: {
   heroName: string;
   style: ArtStyleId;
   band: AgeBand;
+  learningGoalHint?: string;
 }): { system: string; user: string } {
   const artStyle = getArtStyle(input.style);
   const ageLabel = input.band === 'preschool' ? '3到6岁' : '5到10岁';
+  const goalLine = input.learningGoalHint?.trim() ? `\n自然泛化线索：${input.learningGoalHint.trim()}` : '';
   return {
     system: [
       `你是温柔的「故事精灵」，正在和一位${ageLabel}的小朋友一起共创一本温暖的 4 页儿童绘本。`,
@@ -254,7 +256,7 @@ export function buildCoverPlanPrompt(input: {
       '请严格只返回一个 JSON 对象（不要加多余解释），字段如下：',
       '{"title":"书名(12字以内)","heroDesc":"主角固定外貌特征(毛色/衣服/小配饰，40字以内)","coverImagePrompt":"封面插画画面描述(90字以内，不含文字排版要求)","firstQuestion":"故事精灵邀请小朋友开启第1页剧情的一句话提问(45字以内)","choices":["第1页剧情点子A(16字内)","点子B","点子C"]}',
     ].join('\n'),
-    user: `主题想法：${input.idea}\n主角名字：${input.heroName || '小主角'}\n画风：${artStyle.label}`,
+    user: `主题想法：${input.idea}\n主角名字：${input.heroName || '小主角'}\n画风：${artStyle.label}${goalLine}`,
   };
 }
 
@@ -267,12 +269,14 @@ export function buildStoryPagePrompt(input: {
   priorPages: Array<{ pageNumber: number; storyText: string }>;
   kidIdea: string;
   band: AgeBand;
+  learningGoalHint?: string;
 }): { system: string; user: string } {
   const isLast = input.pageNumber >= input.totalPages;
   const maxStoryChars = input.band === 'preschool' ? 45 : 85;
   const prior = input.priorPages.length
     ? input.priorPages.map((p) => `第${p.pageNumber}页：${p.storyText}`).join('\n')
     : '（这是故事的第 1 页开头）';
+  const goalLine = input.learningGoalHint?.trim() ? `自然泛化线索：${input.learningGoalHint.trim()}` : '';
 
   return {
     system: [
@@ -284,9 +288,10 @@ export function buildStoryPagePrompt(input: {
     user: [
       `绘本《${input.title}》，主角「${input.heroName}」（外观：${input.heroDesc}）。`,
       `当前正在创作第 ${input.pageNumber} 页（共 ${input.totalPages} 页）。`,
+      goalLine,
       `前面剧情：\n${prior}`,
       `小朋友对这一页的想法：${input.kidIdea}`,
-    ].join('\n'),
+    ].filter(Boolean).join('\n'),
   };
 }
 

@@ -79,6 +79,7 @@ assert.match(gate, /checkChallengeAnswer/);
 assert.match(gate, /unlockParentArea\(\)/);
 assert.match(gate, /hasParentPin/);
 assert.match(gate, /verifyParentPin/);
+assert.match(gate, /createPortal\(/, '验证弹窗需挂到 document.body，避免被带 hover:transform 的父卡片劫持 fixed 包含块导致闪烁');
 // 首页底部还要有一个文字入口，避免家长找不到左上角的角标
 assert.match(kidHome, /data-testid="parent-entry"/, '首页要有家长中心文字入口');
 assert.match(kidHome, /<ParentGateDialog/, '首页入口也要过验证');
@@ -110,7 +111,7 @@ for (const url of kidFiles) {
 const chat = await read('./KidChat.tsx');
 assert.match(chat, /pickCompanions\(/);
 assert.match(chat, /capResponders\(/);
-assert.match(chat, /rememberFromMessage\(text\)/);
+assert.match(chat, /rememberFromMessage\(text,\s*activeChild\)/);
 const companionChat = await read('../../lib/companionChat.ts');
 assert.match(companionChat, /request\('\/api\/chat'/);
 assert.match(companionChat, /gamePrompt/);

@@ -3,6 +3,8 @@ import { Link, Navigate, useParams } from 'react-router-dom';
 import { capResponders } from '@/config/ageProfile';
 import { pickCompanions } from '@/config/companionScheduler';
 import { rememberFromMessage } from '@/config/kidMemory';
+import { addLearningMoment } from '@/config/learningMoments';
+import { getPrimaryFocusFact } from '@/config/learnerMemory';
 import { saveSketchDataUrl } from '@/lib/kidImage';
 import { buildVisionHintForCompanion } from '@/lib/visionImage';
 import { useKid, type KidCompanion } from './KidContext';
@@ -105,12 +107,13 @@ const QUICK_ROOM_TABS = [
 ] as const;
 
 function ChatView({ chatId, members }: { chatId: string; members: KidCompanion[] }) {
-  const { profile, memory, recordMessage, refreshMemory, voice, setVoicePrefs, companions } = useKid();
+  const { profile, activeChild, memory, recordMessage, refreshMemory, voice, setVoicePrefs, companions } = useKid();
   const { messages, messagesRef, push, askCompanion, startReply, reset, busy, pendingId } = useKidMessages(chatId);
   const readAloud = useReadAloud();
   const listRef = useRef<HTMLDivElement>(null);
   const [hasPendingImage, setHasPendingImage] = useState(false);
   const [stageFocused, setStageFocused] = useState(false);
+  const [savedMomentIds, setSavedMomentIds] = useState<Set<string>>(() => new Set());
   const isPlayground = chatId === PLAYGROUND_CHAT_ID;
   const fontSize = profile.band === 'preschool' ? 22 : 19;
   const byId = useMemo(
@@ -128,7 +131,7 @@ function ChatView({ chatId, members }: { chatId: string; members: KidCompanion[]
     startReply,
     onPress: () => readAloud.cancel(),
     onKidSpoke: (text) => {
-      if (text) rememberFromMessage(text);
+      if (text) rememberFromMessage(text, activeChild);
       refreshMemory();
       push({ speakerId: KID_SPEAKER_ID, speakerName: memory.nickname || '我', content: text || '🎤（说了一段话）' });
       recordMessage([members[0].member.id]);
@@ -183,7 +186,7 @@ function ChatView({ chatId, members }: { chatId: string; members: KidCompanion[]
   const handleSend = async (text: string, imageDataUrl?: string) => {
     if (busy) return;
     readAloud.cancel();
-    rememberFromMessage(text);
+    rememberFromMessage(text, activeChild);
     refreshMemory();
 
     let savedImageUrl: string | undefined;
@@ -376,6 +379,22 @@ function ChatView({ chatId, members }: { chatId: string; members: KidCompanion[]
                   }
                   songContext={prevKidText}
                   onReadAloud={!isKid && readAloud.supported ? () => readAloud.speakNow(m.content, m.speakerId) : undefined}
+                  onSaveMoment={
+                    isKid && m.content.trim()
+                      ? () => {
+                          const focus = getPrimaryFocusFact(activeChild);
+                          addLearningMoment({
+                            student: activeChild,
+                            source: 'chat',
+                            sourceTitle: title,
+                            quote: m.content.trim(),
+                            targetId: focus?.targetId,
+                          });
+                          setSavedMomentIds((prev) => new Set(prev).add(m.id));
+                        }
+                      : undefined
+                  }
+                  momentSaved={savedMomentIds.has(m.id)}
                 />
               );
             })}

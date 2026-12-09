@@ -5,6 +5,7 @@ import {
   type DeliveryCardTheme,
 } from '@/config/deliveryCard';
 import type { ExpressionSession } from '@/config/kidExpression';
+import { loadLearningMoments } from '@/config/learningMoments';
 import {
   SUMMARY_RANGE_LABEL,
   buildSummaryReportData,
@@ -68,6 +69,7 @@ export function BookSummaryExportSheet({
         range,
         teacherSignature: signature,
         showSignature,
+        moments: loadLearningMoments(),
       }),
     [sessions, student, moduleTitle, accentTheme, range, signature, showSignature],
   );

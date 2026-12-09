@@ -149,6 +149,9 @@ interface ChatBubbleProps {
   /** 音乐对唱屋传入孩子刚唱的前一句，帮助模型识别歌曲名与乐句 */
   songContext?: string;
   onReadAloud?: () => void;
+  /** 记入跨模块日常泛化亮眼表现（仅孩子气泡显示） */
+  onSaveMoment?: () => void;
+  momentSaved?: boolean;
 }
 
 export function ChatBubble({
@@ -163,6 +166,8 @@ export function ChatBubble({
   highlightMode,
   songContext,
   onReadAloud,
+  onSaveMoment,
+  momentSaved,
 }: ChatBubbleProps) {
   const [zoomed, setZoomed] = useState(false);
   const [loadingMelody, setLoadingMelody] = useState(false);
@@ -221,7 +226,23 @@ export function ChatBubble({
   if (isKid) {
     return (
       <>
-        <div className="flex justify-end" data-testid="kid-bubble">
+        <div className="flex items-end justify-end gap-1.5" data-testid="kid-bubble">
+          {onSaveMoment && content.trim() && (
+            <button
+              type="button"
+              onClick={onSaveMoment}
+              title={momentSaved ? '已记入日常泛化亮点' : '记为日常泛化亮眼表现'}
+              aria-label={momentSaved ? '已记入亮点' : '记入日常泛化亮点'}
+              className={`mb-1 flex h-12 min-w-12 shrink-0 items-center justify-center gap-1 rounded-full px-3 text-xs font-bold transition ${
+                momentSaved
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                  : 'bg-white/80 text-slate-400 hover:bg-amber-50 hover:text-amber-600'
+              }`}
+            >
+              <span aria-hidden>{momentSaved ? '✓' : '⭐'}</span>
+              {momentSaved && <span>已记入</span>}
+            </button>
+          )}
           <div
             className="max-w-[78%] whitespace-pre-wrap break-words rounded-[28px] rounded-br-lg bg-amber-400 px-5 py-3 font-medium text-white shadow-sm"
             style={{ fontSize, lineHeight: 1.6 }}

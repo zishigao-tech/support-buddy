@@ -8,9 +8,15 @@ export interface KidMemory {
 }
 
 const KID_MEMORY_KEY = 'kid_memory';
+const DEFAULT_CHILD_LABEL = '小朋友';
 export const MAX_INTERESTS = 8;
 const MAX_NICKNAME_LEN = 6;
 const MAX_INTEREST_LEN = 8;
+
+export function kidMemoryStorageKey(student?: string): string {
+  const cleaned = (student || '').trim().slice(0, 16);
+  return cleaned ? `${KID_MEMORY_KEY}:${cleaned}` : KID_MEMORY_KEY;
+}
 
 const NICKNAME_PATTERNS = [/(?:我叫|叫我|我的名字是|我的名字叫)([\u4e00-\u9fa5A-Za-z]{1,12})/];
 const INTEREST_PATTERNS = [/我(?:最|很|超|特别|非常)?(?:喜欢|爱)([\u4e00-\u9fa5A-Za-z]{1,16})/g];
@@ -49,10 +55,9 @@ export function updateMemoryFromMessage(memory: KidMemory, text: string): KidMem
   return next;
 }
 
-export function loadKidMemory(): KidMemory {
+function parseKidMemory(raw: string | null): KidMemory | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(KID_MEMORY_KEY);
-    if (!raw) return emptyKidMemory();
     const parsed = JSON.parse(raw);
     return {
       nickname: typeof parsed?.nickname === 'string' && parsed.nickname ? parsed.nickname.slice(0, MAX_NICKNAME_LEN) : undefined,
@@ -61,29 +66,55 @@ export function loadKidMemory(): KidMemory {
         : [],
     };
   } catch {
+    return null;
+  }
+}
+
+export function loadKidMemory(student?: string): KidMemory {
+  try {
+    const cleaned = (student || '').trim().slice(0, 16);
+    if (!cleaned) {
+      return parseKidMemory(localStorage.getItem(KID_MEMORY_KEY)) ?? emptyKidMemory();
+    }
+    const perChild = parseKidMemory(localStorage.getItem(kidMemoryStorageKey(cleaned)));
+    if (perChild) return perChild;
+    // 兼容升级：旧版全局 kid_memory 若昵称匹配当前娃（或未设昵称），首次读取时平滑承接
+    const legacy = parseKidMemory(localStorage.getItem(KID_MEMORY_KEY));
+    if (legacy && (!legacy.nickname || legacy.nickname === cleaned || cleaned === DEFAULT_CHILD_LABEL)) {
+      return {
+        nickname: legacy.nickname || (cleaned === DEFAULT_CHILD_LABEL ? undefined : cleaned.slice(0, MAX_NICKNAME_LEN)),
+        interests: legacy.interests,
+      };
+    }
+    return {
+      nickname: cleaned === DEFAULT_CHILD_LABEL ? undefined : cleaned.slice(0, MAX_NICKNAME_LEN),
+      interests: [],
+    };
+  } catch {
     return emptyKidMemory();
   }
 }
 
-export function saveKidMemory(memory: KidMemory): void {
+export function saveKidMemory(memory: KidMemory, student?: string): void {
   try {
-    localStorage.setItem(KID_MEMORY_KEY, JSON.stringify(memory));
+    localStorage.setItem(kidMemoryStorageKey(student), JSON.stringify(memory));
   } catch {
     // ignore
   }
 }
 
-export function clearKidMemory(): void {
+export function clearKidMemory(student?: string): void {
   try {
-    localStorage.removeItem(KID_MEMORY_KEY);
+    localStorage.removeItem(kidMemoryStorageKey(student));
+    if (!student) localStorage.removeItem(KID_MEMORY_KEY);
   } catch {
     // ignore
   }
 }
 
 /** 读取 → 根据孩子的话更新 → 写回，返回更新后的记忆 */
-export function rememberFromMessage(text: string): KidMemory {
-  const next = updateMemoryFromMessage(loadKidMemory(), text);
-  saveKidMemory(next);
+export function rememberFromMessage(text: string, student?: string): KidMemory {
+  const next = updateMemoryFromMessage(loadKidMemory(student), text);
+  saveKidMemory(next, student);
   return next;
 }

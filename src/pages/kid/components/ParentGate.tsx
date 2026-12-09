@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Navigate, useNavigate } from 'react-router-dom';
 import {
   checkChallengeAnswer,
@@ -142,7 +143,7 @@ export function ParentGateDialog({ onClose, onSuccess, title, description }: Par
   const heading = title || (pinMode ? '家长密码验证' : '家长验证');
   const subtitle = description || (pinMode ? '请输入 4 位家长密码进入家长中心。' : '请家长回答下面的算术题，进入家长中心。');
 
-  return (
+  const dialog = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-6 backdrop-blur-sm"
       role="dialog"
@@ -240,6 +241,9 @@ export function ParentGateDialog({ onClose, onSuccess, title, description }: Par
       </div>
     </div>
   );
+
+  // 挂到 body，避免嵌套在带 hover:transform / overflow-hidden 的卡片里触发 fixed 包含块反复切换闪烁
+  return typeof document !== 'undefined' ? createPortal(dialog, document.body) : dialog;
 }
 
 /**

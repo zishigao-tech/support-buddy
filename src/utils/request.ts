@@ -5,7 +5,9 @@ import { resolveCompanionCredentials } from '@/utils/companionCredentials';
 import { builtinAIMembers, type AIMember } from '@/config/aiMembers';
 import { builtinProviders, mapProviderToRust } from '@/config/providers';
 import { loadAgeProfile } from '@/config/ageProfile';
+import { getActiveChildName } from '@/config/childProfiles';
 import { loadKidMemory } from '@/config/kidMemory';
+import { getEnabledPromptCues } from '@/config/learnerMemory';
 import { buildCompanionSystemPrompt } from '@/config/childPrompt';
 
 const isTauri = typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__ !== undefined;
@@ -109,11 +111,13 @@ export async function request(url: string, options: RequestInit = {}) {
       const creds = await resolveCompanionCredentials(model, providerId);
 
       // 儿童守则统一在这里前置，调用方无法绕过
+      const activeChild = getActiveChildName();
       const systemPrompt = buildCompanionSystemPrompt({
         aiName,
         companionPrompt: custom_prompt,
         profile: loadAgeProfile(),
-        memory: loadKidMemory(),
+        memory: loadKidMemory(activeChild),
+        learningCues: getEnabledPromptCues(activeChild, 3),
         gamePrompt,
       });
 

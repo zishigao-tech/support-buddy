@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { countAnimatedSlides, parseBookPages, type KidStorybookRecord } from '@/config/kidArt';
+import { addLearningMoment } from '@/config/learningMoments';
+import { getPrimaryFocusFact } from '@/config/learnerMemory';
 import {
   animateStorybookSlide,
   animateWholeStorybook,
@@ -23,7 +25,7 @@ const STORYBOOK_VOICE_SCOPE = moduleVoiceKey('storybook');
 
 export default function KidStorybookRead() {
   const { bookId } = useParams();
-  const { synthesizer } = useKid();
+  const { activeChild, synthesizer } = useKid();
   const [book, setBook] = useState<KidStorybookRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [pageIdx, setPageIdx] = useState(0); // 0 = 封面，1..N = 内页
@@ -427,6 +429,27 @@ export default function KidStorybookRead() {
               {autoPlaying ? '⏹️ 停止朗读' : '🔊 朗读'}
             </button>
           )}
+          <button
+            type="button"
+            data-testid="save-storybook-moment-btn"
+            onClick={() => {
+              const quote = currentPage?.storyText?.trim()
+                ? `共创并朗读《${book.title}》第 ${currentPage.pageNumber} 页：${currentPage.storyText.trim()}`
+                : `共创绘本《${book.title}》`;
+              const focus = getPrimaryFocusFact(activeChild);
+              addLearningMoment({
+                student: activeChild,
+                source: 'storybook',
+                sourceTitle: book.title,
+                quote,
+                targetId: focus?.targetId,
+              });
+              setNoticeMsg('已记入日常泛化亮点，将自动出现在月报/季报中！');
+            }}
+            className="flex h-12 items-center gap-1.5 whitespace-nowrap rounded-2xl bg-amber-50 px-3.5 text-sm font-bold text-amber-800 shadow-sm ring-1 ring-amber-200 hover:bg-amber-100"
+          >
+            ⭐ 记入亮点
+          </button>
           <button
             type="button"
             disabled={exporting}

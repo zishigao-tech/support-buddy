@@ -17,6 +17,12 @@ import {
 } from '@/config/expressionTargets';
 import { pickSceneTasks, sceneMixLine, type ScenePick } from '@/config/taskScenes';
 import {
+  buildInterestTasksPrompt,
+  parseGeneratedTasksResponse,
+  type GeneratedTaskDraft,
+} from '@/config/adaptiveGen';
+import { loadKidMemory } from '@/config/kidMemory';
+import {
   addCustomTask,
   customTasksFor,
   loadCustomTasks,
@@ -24,6 +30,9 @@ import {
   tasksWithCustom,
   type CustomTaskBook,
 } from '@/config/customTasks';
+import { resolveCompanionCredentials } from '@/utils/companionCredentials';
+import { isTauri } from '@/utils/isTauri';
+import { llmChatComplete } from '@/utils/llmClient';
 import { loadTuning, tunedDifficulty, tunedSceneDifficulty } from '@/config/targetTuning';
 import { EXPRESSION_MODULE, type LessonModule } from '@/config/lessonModules';
 import { formatStandardTooltip, getTargetStandard } from '@/config/devStandards';
@@ -329,6 +338,8 @@ function DttSession({
     liveScene !== 'all' && target.settings.includes(liveScene) ? [liveScene] : [target.settings[0] ?? 'desk'],
   );
   const [customNotice, setCustomNotice] = useState('');
+  const [aiDrafts, setAiDrafts] = useState<GeneratedTaskDraft[]>([]);
+  const [aiGenerating, setAiGenerating] = useState(false);
   /**
    * 本节抽到的题（内置 12 道 + 自定义题，一节只练 4 道，按「多久没练过」轮换）。
    * 场景优先：先抽本场景专属的，不够再从同目标的其他场景借，borrowed 记借了几道。
@@ -524,6 +535,85 @@ function DttSession({
       if (prev.includes(s)) return prev.length > 1 ? prev.filter((x) => x !== s) : prev;
       return prev.length >= 2 ? [prev[1], s] : [...prev, s];
     });
+  };
+
+  const handleGenerateInterestTasks = async () => {
+    if (aiGenerating) return;
+    setAiGenerating(true);
+    setCustomNotice('');
+    try {
+      const kidMem = loadKidMemory(student);
+      const past = sessionsOf(module.loadBook(), student).filter((s) => s.targetId === target.id);
+      const latestStuck = [...past].reverse().find((s) => s.threeLines?.stuck?.trim())?.threeLines.stuck.trim();
+      const sceneLabel = settingMeta(customScenes[0] ?? target.settings[0] ?? 'desk').label;
+      const input = {
+        targetId: target.id,
+        targetName: target.name,
+        targetGoal: `${target.summary}（达标：${target.standard2}）`,
+        interests: kidMem.interests,
+        latestStuck,
+        sceneLabel,
+        count: 3,
+      };
+      let raw = '';
+      if (isTauri) {
+        try {
+          const creds = await resolveCompanionCredentials();
+          const { system, user } = buildInterestTasksPrompt(input);
+          raw = await llmChatComplete({
+            ...creds,
+            messages: [
+              { role: 'system', content: system },
+              { role: 'user', content: user },
+            ],
+            emitDoneMarker: false,
+          });
+        } catch (err) {
+          console.warn('[adaptiveGen] fallback to local templates:', err);
+        }
+      }
+      const drafts = parseGeneratedTasksResponse(raw, input);
+      setAiDrafts(drafts);
+      setCustomNotice(
+        kidMem.interests.length > 0
+          ? `已结合「${kidMem.interests.slice(0, 2).join('、')}」生成 ${drafts.length} 道草稿，请审阅后加入`
+          : `已生成 ${drafts.length} 道主题练习草稿，请审阅后加入`,
+      );
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleAdoptDraft = (draft: GeneratedTaskDraft, index: number) => {
+    const res = addCustomTask(scope, customBook, target.id, {
+      ask: draft.ask,
+      hint: draft.hint,
+      checksText: draft.checks.join('、'),
+      scenes: customScenes,
+      allowedScenes: target.settings,
+    });
+    if ('error' in res) {
+      setCustomNotice(res.error);
+      return;
+    }
+    setCustomBook(res.book);
+    setAiDrafts((prev) => prev.filter((_, i) => i !== index));
+    if (!hasProgress) {
+      const nextAll = tasksWithCustom(target, res.book);
+      const rest = pickSceneTasks(
+        nextAll.filter((t) => t.id !== res.task.id),
+        liveScene,
+        Math.max(0, SESSION_TASK_COUNT - 1),
+        readRotation(scope, student, target.id),
+      );
+      const mergedPick: ScenePick<ExpressionTask> = {
+        tasks: [...rest.tasks, res.task],
+        inScene: rest.inScene + (liveScene === 'all' || (res.task.scenes ?? []).includes(liveScene) ? 1 : 0),
+        borrowed: rest.borrowed,
+      };
+      applyNewPick(mergedPick, '已加入兴趣定制题并抽入本节。');
+    }
+    setCustomNotice('已加入自定义题库（仍由带课人判定）');
   };
 
   const handleAddCustomTask = () => {
@@ -1340,12 +1430,50 @@ function DttSession({
                 className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3.5"
                 data-testid="custom-task-panel"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-extrabold text-slate-700">
                     为 {target.id} {target.name} 添加自定义题（仅存本机）
                   </div>
-                  {customNotice && <span className="text-xs font-bold text-emerald-700">{customNotice}</span>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={aiGenerating}
+                      onClick={() => void handleGenerateInterestTasks()}
+                      data-testid="generate-interest-tasks-btn"
+                      className="h-12 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      {aiGenerating ? '✨ 生成中…' : '✨ 按宝贝兴趣+卡点生成 3 题'}
+                    </button>
+                    {customNotice && <span className="text-xs font-bold text-emerald-700">{customNotice}</span>}
+                  </div>
                 </div>
+                {aiDrafts.length > 0 && (
+                  <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-2.5">
+                    <div className="text-[11px] font-bold text-emerald-800">
+                      定制题草稿（人工审阅后加入，判定仍由带课人点）
+                    </div>
+                    {aiDrafts.map((draft, di) => (
+                      <div
+                        key={`${draft.ask}-${di}`}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-emerald-100 bg-white px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-slate-800">{draft.ask}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            提示：{draft.hint} · 判定：{draft.checks.join(' / ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleAdoptDraft(draft, di)}
+                          className="h-12 shrink-0 rounded-lg bg-emerald-500 px-3.5 text-xs font-bold text-white hover:bg-emerald-600"
+                        >
+                          加入
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"

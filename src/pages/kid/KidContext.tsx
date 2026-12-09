@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { KID_COMPANION_IDS, getCompanionMeta, type AIMember, type CompanionMeta } from '@/config/aiMembers';
 import { loadAgeProfile, type AgeProfile, type KidGameId } from '@/config/ageProfile';
+import { getActiveChildName } from '@/config/childProfiles';
 import { loadKidMemory, type KidMemory } from '@/config/kidMemory';
 import { loadVoicePrefs, resolveVoicePrefs, saveVoicePrefs, type KidVoicePrefs, type ResolvedVoicePrefs } from '@/config/kidPrefs';
 import {
@@ -30,6 +31,7 @@ export interface KidCompanion {
 
 interface KidContextValue {
   profile: AgeProfile;
+  activeChild: string;
   memory: KidMemory;
   refreshMemory: () => void;
   companions: KidCompanion[];
@@ -54,7 +56,8 @@ const KidContext = createContext<KidContextValue | null>(null);
 
 export function KidProvider({ children }: { children: ReactNode }) {
   const [profile] = useState(loadAgeProfile);
-  const [memory, setMemory] = useState(loadKidMemory);
+  const [activeChild, setActiveChild] = useState(() => getActiveChildName());
+  const [memory, setMemory] = useState(() => loadKidMemory(getActiveChildName()));
   const [rewards, setRewards] = useState(loadRewardStats);
   const [celebration, setCelebration] = useState<BadgeDefinition[]>([]);
   const [voicePrefs, setVoicePrefsState] = useState(() => loadVoicePrefs(profile.band));
@@ -153,11 +156,16 @@ export function KidProvider({ children }: { children: ReactNode }) {
     [profile.band],
   );
 
-  const refreshMemory = useCallback(() => setMemory(loadKidMemory()), []);
+  const refreshMemory = useCallback(() => {
+    const child = getActiveChildName();
+    setActiveChild(child);
+    setMemory(loadKidMemory(child));
+  }, []);
   const dismissCelebration = useCallback(() => setCelebration([]), []);
 
   const value: KidContextValue = {
     profile,
+    activeChild,
     memory,
     refreshMemory,
     companions,
