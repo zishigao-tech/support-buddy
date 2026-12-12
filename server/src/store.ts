@@ -4,6 +4,7 @@ import type {
   ChildRecord,
   ChildSummary,
   KidMemory,
+  MediaAssetRecord,
   MemberRole,
   SyncBlobInput,
   SyncPullResult,
@@ -135,4 +136,8 @@ export interface Store {
     now: number,
   ): Promise<SyncPushResult>;
   pullSync(childId: string, since: number): Promise<SyncPullResult>;
+
+  createMediaAsset(input: MediaAssetRecord): Promise<MediaAssetRecord>;
+  findMediaAssetById(id: string): Promise<MediaAssetRecord | null>;
+  listMediaAssets(childId: string): Promise<MediaAssetRecord[]>;
 }

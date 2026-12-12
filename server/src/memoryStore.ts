@@ -12,6 +12,7 @@ import type {
   ChildMemberView,
   ChildRecord,
   ChildSummary,
+  MediaAssetRecord,
   MemberRole,
   SyncBlobInput,
   SyncBlobRecord,
@@ -38,6 +39,7 @@ export class MemoryStore implements Store {
   private readonly invites = new Map<string, ChildInviteRecord>();
   private readonly sessions = new Map<string, SyncSessionRecord>(); // key = `${childId}:${module}:${sessionId}`
   private readonly blobs = new Map<string, SyncBlobRecord>(); // key = `${childId}:${kind}`
+  private readonly mediaAssets = new Map<string, MediaAssetRecord>();
   private lastSyncCursor = 0;
 
   async init(): Promise<void> {}
@@ -352,5 +354,23 @@ export class MemoryStore implements Store {
     blobs.sort((a, b) => a.updatedAt - b.updatedAt);
 
     return { sessions, blobs, serverTime: maxUpdated };
+  }
+
+  async createMediaAsset(input: MediaAssetRecord): Promise<MediaAssetRecord> {
+    this.mediaAssets.set(input.id, { ...input });
+    return { ...input };
+  }
+
+  async findMediaAssetById(id: string): Promise<MediaAssetRecord | null> {
+    const rec = this.mediaAssets.get(id);
+    return rec ? { ...rec } : null;
+  }
+
+  async listMediaAssets(childId: string): Promise<MediaAssetRecord[]> {
+    const out: MediaAssetRecord[] = [];
+    for (const rec of this.mediaAssets.values()) {
+      if (rec.childId === childId) out.push({ ...rec });
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt);
   }
 }

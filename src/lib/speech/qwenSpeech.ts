@@ -6,6 +6,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { cloudSpeechAsr, cloudSpeechTts, loadCloudAuth } from '@/config/cloudSync';
 import {
   MUSIC_DUET_TTS_INSTRUCTION,
   loadSpeechConfig,
@@ -23,7 +24,7 @@ const FINAL_WAIT_MS = 8000;
 const MAX_RECORD_SAMPLES = ASR_SAMPLE_RATE * 120;
 
 export const micSupported = () =>
-  isTauri()
+  (isTauri() || Boolean(loadCloudAuth()))
   && typeof navigator !== 'undefined'
   && Boolean(navigator.mediaDevices?.getUserMedia)
   && typeof (window.AudioContext || (window as any).webkitAudioContext) === 'function';
@@ -40,8 +41,16 @@ export async function synthesizeCloud(
   config: SpeechConfig = loadSpeechConfig(),
   instructionOverride?: string,
 ): Promise<ArrayBuffer> {
-  const providerId = config.providerId || undefined;
   const instruction = instructionOverride ?? (config.tts.instruction || undefined);
+  if (!isTauri() && loadCloudAuth()) {
+    return cloudSpeechTts({
+      text,
+      voice,
+      rate: config.tts.rate,
+      instruction,
+    });
+  }
+  const providerId = config.providerId || undefined;
   if (config.tts.engine === 'qwen') {
     return invoke<ArrayBuffer>('speech_tts_synthesize', {
       args: {
@@ -83,7 +92,7 @@ export class CloudSynthesizer implements SpeechSynthesizer {
   constructor(private readonly fallback?: SpeechSynthesizer) {}
 
   get supported(): boolean {
-    return isTauri() && typeof Audio !== 'undefined';
+    return (isTauri() || Boolean(loadCloudAuth())) && typeof Audio !== 'undefined';
   }
 
   private fetch(sentence: string, voice: string, config: SpeechConfig, instruction?: string): Promise<ArrayBuffer> {
@@ -285,15 +294,25 @@ export class TokenPlanRecognizer implements SpeechRecognizer {
         offset += chunk.length;
       }
       try {
-        const headers: Record<string, string> = {
-          'x-speech-model': config.asr.model,
-          'x-speech-base': config.httpBase,
-          'x-speech-lang': lang,
-        };
-        if (config.providerId) headers['x-speech-provider'] = config.providerId;
-        const text = samples
-          ? await invoke<string>('speech_http_asr', audioIpcPayload(encodeWav(pcm, ASR_SAMPLE_RATE)), { headers })
-          : '';
+        let text = '';
+        if (samples) {
+          const wavBytes = encodeWav(pcm, ASR_SAMPLE_RATE);
+          if (!isTauri() && loadCloudAuth()) {
+            text = await cloudSpeechAsr({
+              audioBase64: bytesToBase64(wavBytes),
+              mimeType: 'audio/wav',
+              languageHints: lang ? [lang] : ['zh'],
+            });
+          } else {
+            const headers: Record<string, string> = {
+              'x-speech-model': config.asr.model,
+              'x-speech-base': config.httpBase,
+              'x-speech-lang': lang,
+            };
+            if (config.providerId) headers['x-speech-provider'] = config.providerId;
+            text = await invoke<string>('speech_http_asr', audioIpcPayload(wavBytes), { headers });
+          }
+        }
         if (state === 'done') return;
         state = 'done';
         handlers.onFinal((text || '').trim());

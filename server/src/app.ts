@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import {
+  createAiConfigFromEnv,
+  DailyQuotaLimiter,
+  generateImage,
+  streamChatCompletion,
+  synthesizeSpeech,
+  transcribeSpeech,
+  type AiProxyConfig,
+} from './aiProxy.js';
+import {
   generateInviteCode,
   hashPassword,
   LoginRateLimiter,
@@ -18,6 +27,7 @@ import {
   readJsonBody,
   sendJson,
 } from './http.js';
+import { MemoryMediaStore, type MediaObjectStore } from './oss.js';
 import { StoreError, type Store } from './store.js';
 import {
   toPublicUser,
@@ -38,6 +48,8 @@ export interface AppConfig {
   registrationInviteCode?: string;
   tokenTtlSeconds?: number;
   now?: () => number;
+  ai?: AiProxyConfig;
+  mediaStore?: MediaObjectStore;
 }
 
 const ACCOUNT_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
@@ -53,6 +65,32 @@ const VALID_BLOB_KINDS = new Set<SyncBlobKind>([
   'target_tunings',
   'learning_moments',
 ]);
+const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
+const ALLOWED_MEDIA_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+};
+
+function parseMediaDataUrl(raw: unknown): { mimeType: string; ext: string; body: Buffer } {
+  const str = requireString(raw, 'dataUrl').trim();
+  const match = /^data:([a-z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(str);
+  if (!match) {
+    throw new HttpError(400, 'INVALID_MEDIA', '媒体文件必须是有效的 base64 data URL。');
+  }
+  const mimeType = match[1].toLowerCase();
+  const ext = ALLOWED_MEDIA_EXT[mimeType];
+  if (!ext) {
+    throw new HttpError(400, 'UNSUPPORTED_MEDIA_TYPE', `不支持的媒体类型：${mimeType}`);
+  }
+  const body = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (body.length === 0 || body.length > MAX_MEDIA_BYTES) {
+    throw new HttpError(413, 'MEDIA_TOO_LARGE', '媒体文件大小需在 1B 到 6MB 之间。');
+  }
+  return { mimeType, ext, body };
+}
 
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string') {
@@ -243,6 +281,9 @@ export function createApp(config: AppConfig): RequestListener {
   } = config;
   const getNow = config.now ?? (() => Date.now());
   const loginLimiter = new LoginRateLimiter();
+  const aiConfig = config.ai ?? createAiConfigFromEnv({});
+  const quotaLimiter = new DailyQuotaLimiter(aiConfig.dailyLimits);
+  const mediaStore = config.mediaStore ?? new MemoryMediaStore(false);
 
   async function requireAuth(req: IncomingMessage): Promise<UserRecord> {
     const token = extractBearerToken(req);
@@ -576,6 +617,205 @@ export function createApp(config: AppConfig): RequestListener {
           blobs: pulled.blobs,
           serverTime: pulled.serverTime,
         });
+        return;
+      }
+
+      // ============ M3: 服务端 AI 代理（对话 / 语音 / 生图）与每日配额 ============
+
+      if (method === 'GET' && pathname === '/api/ai/status') {
+        const user = await requireAuth(req);
+        const enabled = Boolean(aiConfig.apiKey);
+        sendJson(res, 200, {
+          chatEnabled: enabled,
+          speechEnabled: enabled,
+          imageEnabled: enabled,
+          ossEnabled: mediaStore.enabled,
+          quota: quotaLimiter.status(user.id, getNow()),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/ai/chat') {
+        const user = await requireAuth(req);
+        const body = await readJsonBody(req, 8 * 1024 * 1024);
+        if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 40) {
+          throw new HttpError(400, 'INVALID_INPUT', 'messages 需为 1-40 条消息数组。');
+        }
+        quotaLimiter.consume(user.id, 'chat', getNow());
+        await streamChatCompletion(
+          aiConfig,
+          {
+            messages: body.messages,
+            model: typeof body.model === 'string' ? body.model : undefined,
+            temperature: typeof body.temperature === 'number' ? body.temperature : undefined,
+          },
+          res,
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/ai/speech/tts') {
+        const user = await requireAuth(req);
+        const body = await readJsonBody(req);
+        const text = requireString(body.text, '朗读文本').trim();
+        if (!text || text.length > 500) {
+          throw new HttpError(400, 'INVALID_INPUT', '朗读文本需在 1-500 字之间。');
+        }
+        quotaLimiter.consume(user.id, 'speech', getNow());
+        const mp3 = await synthesizeSpeech(aiConfig, {
+          text,
+          voice: typeof body.voice === 'string' ? body.voice : undefined,
+          rate: typeof body.rate === 'number' ? body.rate : undefined,
+          instruction: typeof body.instruction === 'string' ? body.instruction : undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', mp3.length);
+        res.end(mp3);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/ai/speech/asr') {
+        const user = await requireAuth(req);
+        const body = await readJsonBody(req, 12 * 1024 * 1024);
+        const audioBase64 = requireString(body.audioBase64, '音频数据').trim();
+        if (!audioBase64) {
+          throw new HttpError(400, 'INVALID_INPUT', '缺少音频数据。');
+        }
+        quotaLimiter.consume(user.id, 'speech', getNow());
+        const text = await transcribeSpeech(aiConfig, {
+          audioBase64,
+          mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+          languageHints: Array.isArray(body.languageHints)
+            ? body.languageHints.filter((x): x is string => typeof x === 'string')
+            : undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+        });
+        sendJson(res, 200, { text });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/ai/image') {
+        const user = await requireAuth(req);
+        const body = await readJsonBody(req, 8 * 1024 * 1024);
+        const prompt = requireString(body.prompt, '画面描述').trim();
+        if (!prompt || prompt.length > 1200) {
+          throw new HttpError(400, 'INVALID_INPUT', '画面描述需在 1-1200 字之间。');
+        }
+        const childId = typeof body.childId === 'string' ? body.childId.trim() : '';
+        if (childId) {
+          await requireChildAccess(childId, user.id);
+        }
+        quotaLimiter.consume(user.id, 'image', getNow());
+        const generated = await generateImage(aiConfig, {
+          prompt,
+          size: typeof body.size === 'string' ? body.size : undefined,
+          referenceImageDataUrl:
+            typeof body.referenceImageDataUrl === 'string' ? body.referenceImageDataUrl : undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+        });
+
+        if (childId && mediaStore.enabled) {
+          const assetId = `med_${randomUUID()}`;
+          const ext = ALLOWED_MEDIA_EXT[generated.mimeType] || 'png';
+          const ossKey = `children/${childId}/${assetId}.${ext}`;
+          await mediaStore.putObject(ossKey, generated.body, generated.mimeType);
+          await store.createMediaAsset({
+            id: assetId,
+            childId,
+            userId: user.id,
+            ossKey,
+            mimeType: generated.mimeType,
+            sizeBytes: generated.body.length,
+            createdAt: getNow(),
+          });
+          sendJson(res, 200, {
+            assetId,
+            url: `/api/media/${assetId}`,
+            mimeType: generated.mimeType,
+          });
+          return;
+        }
+
+        sendJson(res, 200, {
+          dataUrl: `data:${generated.mimeType};base64,${generated.body.toString('base64')}`,
+          mimeType: generated.mimeType,
+        });
+        return;
+      }
+
+      // ============ M3: 孩子私有媒体托管（OSS 内网读写 + 按成员鉴权） ============
+
+      const childMediaParams = matchPath('/api/children/:childId/media', pathname);
+      if (childMediaParams) {
+        const user = await requireAuth(req);
+        await requireChildAccess(childMediaParams.childId, user.id);
+
+        if (method === 'GET') {
+          const assets = await store.listMediaAssets(childMediaParams.childId);
+          sendJson(res, 200, {
+            assets: assets.map((a) => ({
+              id: a.id,
+              childId: a.childId,
+              mimeType: a.mimeType,
+              sizeBytes: a.sizeBytes,
+              url: `/api/media/${a.id}`,
+              createdAt: a.createdAt,
+            })),
+          });
+          return;
+        }
+
+        if (method === 'POST') {
+          if (!mediaStore.enabled) {
+            throw new HttpError(503, 'OSS_NOT_CONFIGURED', '服务端尚未配置 OSS 对象存储。');
+          }
+          const body = await readJsonBody(req, 9 * 1024 * 1024);
+          const parsed = parseMediaDataUrl(body.dataUrl);
+          const assetId = `med_${randomUUID()}`;
+          const ossKey = `children/${childMediaParams.childId}/${assetId}.${parsed.ext}`;
+          await mediaStore.putObject(ossKey, parsed.body, parsed.mimeType);
+          const created = await store.createMediaAsset({
+            id: assetId,
+            childId: childMediaParams.childId,
+            userId: user.id,
+            ossKey,
+            mimeType: parsed.mimeType,
+            sizeBytes: parsed.body.length,
+            createdAt: getNow(),
+          });
+          sendJson(res, 201, {
+            asset: {
+              id: created.id,
+              childId: created.childId,
+              mimeType: created.mimeType,
+              sizeBytes: created.sizeBytes,
+              url: `/api/media/${created.id}`,
+              createdAt: created.createdAt,
+            },
+          });
+          return;
+        }
+      }
+
+      const mediaItemParams = matchPath('/api/media/:assetId', pathname);
+      if (mediaItemParams && method === 'GET') {
+        const user = await requireAuth(req);
+        const asset = await store.findMediaAssetById(mediaItemParams.assetId);
+        if (!asset) {
+          throw new HttpError(404, 'MEDIA_NOT_FOUND', '未找到该媒体资源。');
+        }
+        await requireChildAccess(asset.childId, user.id);
+        const obj = await mediaStore.getObject(asset.ossKey);
+        if (!obj) {
+          throw new HttpError(404, 'MEDIA_NOT_FOUND', '云端媒体文件不存在。');
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', asset.mimeType || obj.contentType);
+        res.setHeader('Content-Length', obj.body.length);
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.end(obj.body);
         return;
       }
 

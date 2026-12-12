@@ -120,6 +120,16 @@ export interface SyncPullResult {
   serverTime: number;
 }
 
+export interface MediaAssetRecord {
+  id: string;
+  childId: string;
+  userId: string;
+  ossKey: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
 export function toPublicUser(user: UserRecord): PublicUser {
   return {
     id: user.id,

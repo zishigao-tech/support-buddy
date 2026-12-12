@@ -41,6 +41,20 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be at least 32 characters}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       REGISTRATION_INVITE_CODE: ${REGISTRATION_INVITE_CODE:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_CHAT_BASE_URL: ${AI_CHAT_BASE_URL:-https://token-plan.maas.qianwenaiapi.com/v1}
+      AI_CHAT_MODEL: ${AI_CHAT_MODEL:-qwen3.5-plus}
+      AI_MEDIA_BASE_URL: ${AI_MEDIA_BASE_URL:-https://token-plan.maas.qianwenaiapi.com}
+      AI_TTS_MODEL: ${AI_TTS_MODEL:-qwen-audio-3.0-tts-plus}
+      AI_ASR_MODEL: ${AI_ASR_MODEL:-qwen-audio-3.0-asr-flash}
+      AI_IMAGE_MODEL: ${AI_IMAGE_MODEL:-wan2.7-image}
+      AI_DAILY_CHAT_LIMIT: ${AI_DAILY_CHAT_LIMIT:-120}
+      AI_DAILY_SPEECH_LIMIT: ${AI_DAILY_SPEECH_LIMIT:-200}
+      AI_DAILY_IMAGE_LIMIT: ${AI_DAILY_IMAGE_LIMIT:-20}
+      OSS_BUCKET: ${OSS_BUCKET:-supportbuddy-media-bj}
+      OSS_ENDPOINT: ${OSS_ENDPOINT:-oss-cn-beijing-internal.aliyuncs.com}
+      OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:-}
+      OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:-}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

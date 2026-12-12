@@ -87,6 +87,33 @@ export interface CloudSyncOutcome {
   serverTime?: number;
 }
 
+export interface CloudAiQuotaBucket {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface CloudAiStatus {
+  chatEnabled: boolean;
+  speechEnabled: boolean;
+  imageEnabled: boolean;
+  ossEnabled: boolean;
+  quota: {
+    chat: CloudAiQuotaBucket;
+    speech: CloudAiQuotaBucket;
+    image: CloudAiQuotaBucket;
+  };
+}
+
+export interface CloudMediaAsset {
+  id: string;
+  childId: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: number;
+}
+
 const AUTH_KEY = 'supportbuddy.cloud.auth.v1';
 const SERVER_URL_KEY = 'supportbuddy.cloud.serverUrl.v1';
 const BINDINGS_KEY = 'supportbuddy.cloud.bindings.v1';
@@ -661,4 +688,199 @@ export async function cloudSyncAllBoundChildren(
     }
   }
   return { synced, failed, offline };
+}
+
+// ============ M3: 服务端 AI 代理与私有 OSS 媒体客户端 ============
+
+export function cloudApiUrl(path: string, serverUrl?: string): string {
+  const base = normalizeServerUrl(serverUrl ?? loadCloudServerUrl());
+  return `${base}${path}`;
+}
+
+export async function cloudFetchAiStatus(
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<CloudAiStatus> {
+  return apiJson<CloudAiStatus>('/api/ai/status', {
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+}
+
+export async function cloudChatStream(
+  params: { messages: unknown[]; model?: string; temperature?: number },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<ReadableStream<Uint8Array>> {
+  const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
+  const token = requireToken(opts?.token);
+  let res: Response;
+  try {
+    res = await fetchFn(cloudApiUrl('/api/ai/chat', opts?.serverUrl), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params),
+    });
+  } catch {
+    throw new CloudApiError(0, 'NETWORK_ERROR', '当前无法连接云端对话服务。', true);
+  }
+  if (!res.ok || !res.body) {
+    let msg = `云端对话失败（${res.status}）`;
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson?.error?.message) msg = errJson.error.message;
+    } catch {
+      // ignore
+    }
+    throw new CloudApiError(res.status, `HTTP_${res.status}`, msg);
+  }
+  return res.body;
+}
+
+export async function cloudChatComplete(
+  params: { messages: unknown[]; model?: string; temperature?: number },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<string> {
+  const stream = await cloudChatStream(params, opts);
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let out = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx = buf.indexOf('\n');
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line.startsWith('data:')) {
+        const raw = line.slice(5).trim();
+        if (raw && raw !== '[DONE]') {
+          try {
+            const parsed = JSON.parse(raw) as { content?: string };
+            if (typeof parsed.content === 'string') out += parsed.content;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      idx = buf.indexOf('\n');
+    }
+  }
+  return out;
+}
+
+export async function cloudSpeechTts(
+  params: { text: string; voice?: string; rate?: number; instruction?: string; model?: string },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<ArrayBuffer> {
+  const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
+  const token = requireToken(opts?.token);
+  let res: Response;
+  try {
+    res = await fetchFn(cloudApiUrl('/api/ai/speech/tts', opts?.serverUrl), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params),
+    });
+  } catch {
+    throw new CloudApiError(0, 'NETWORK_ERROR', '当前无法连接云端语音服务。', true);
+  }
+  if (!res.ok) {
+    throw new CloudApiError(res.status, `HTTP_${res.status}`, `云端语音合成失败（${res.status}）`);
+  }
+  return res.arrayBuffer();
+}
+
+export async function cloudSpeechAsr(
+  params: { audioBase64: string; mimeType?: string; languageHints?: string[]; model?: string },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<string> {
+  const data = await apiJson<{ text: string }>('/api/ai/speech/asr', {
+    method: 'POST',
+    body: params,
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+  return (data.text || '').trim();
+}
+
+export async function cloudGenerateImage(
+  params: {
+    prompt: string;
+    size?: string;
+    referenceImageDataUrl?: string;
+    student?: string;
+  },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<{ path: string; mimeType: string; assetId?: string }> {
+  const binding = params.student ? getChildCloudBinding(params.student) : null;
+  const data = await apiJson<{
+    url?: string;
+    dataUrl?: string;
+    assetId?: string;
+    mimeType: string;
+  }>('/api/ai/image', {
+    method: 'POST',
+    body: {
+      prompt: params.prompt,
+      size: params.size,
+      referenceImageDataUrl: params.referenceImageDataUrl,
+      ...(binding ? { childId: binding.childId } : {}),
+    },
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+
+  // 私有 OSS 媒体接口需要 Bearer 鉴权，直接拉成 dataUrl/objectUrl 或保留 dataUrl 便于 <img> 渲染
+  if (data.dataUrl) {
+    return { path: data.dataUrl, mimeType: data.mimeType };
+  }
+  if (data.url) {
+    const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
+    const imgRes = await fetchFn(cloudApiUrl(data.url, opts?.serverUrl), {
+      headers: { Authorization: `Bearer ${requireToken(opts?.token)}` },
+    });
+    if (imgRes.ok) {
+      const bytes = new Uint8Array(await imgRes.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      return {
+        path: `data:${data.mimeType};base64,${btoa(bin)}`,
+        mimeType: data.mimeType,
+        assetId: data.assetId,
+      };
+    }
+  }
+  throw new CloudApiError(502, 'IMAGE_LOAD_FAILED', '未能读取云端生成的图片。');
+}
+
+export async function cloudUploadChildMedia(
+  student: string,
+  dataUrl: string,
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<CloudMediaAsset> {
+  const binding = getChildCloudBinding(student);
+  if (!binding) {
+    throw new CloudApiError(400, 'CHILD_NOT_BOUND', `「${student}」尚未绑定云端孩子档案。`);
+  }
+  const data = await apiJson<{ asset: CloudMediaAsset }>(
+    `/api/children/${encodeURIComponent(binding.childId)}/media`,
+    {
+      method: 'POST',
+      body: { dataUrl },
+      token: requireToken(opts?.token),
+      serverUrl: opts?.serverUrl,
+      fetchImpl: opts?.fetchImpl,
+    },
+  );
+  return data.asset;
 }

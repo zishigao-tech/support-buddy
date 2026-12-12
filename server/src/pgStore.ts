@@ -17,6 +17,7 @@ import type {
   ChildRecord,
   ChildSummary,
   KidMemory,
+  MediaAssetRecord,
   MemberRole,
   SyncBlobInput,
   SyncBlobKind,
@@ -621,5 +622,66 @@ export class PgStore implements Store {
     });
 
     return { sessions, blobs, serverTime: maxUpdated };
+  }
+
+  async createMediaAsset(input: MediaAssetRecord): Promise<MediaAssetRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO media_assets (id, child_id, user_id, oss_key, mime_type, size_bytes, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        input.id,
+        input.childId,
+        input.userId,
+        input.ossKey,
+        input.mimeType,
+        input.sizeBytes,
+        input.createdAt,
+      ],
+    );
+    const row = res.rows[0];
+    return {
+      id: String(row.id),
+      childId: String(row.child_id),
+      userId: String(row.user_id),
+      ossKey: String(row.oss_key),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  async findMediaAssetById(id: string): Promise<MediaAssetRecord | null> {
+    const res = await this.pool.query('SELECT * FROM media_assets WHERE id = $1', [id]);
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      childId: String(row.child_id),
+      userId: String(row.user_id),
+      ossKey: String(row.oss_key),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  async listMediaAssets(childId: string): Promise<MediaAssetRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM media_assets
+       WHERE child_id = $1
+       ORDER BY created_at DESC
+       LIMIT 200`,
+      [childId],
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      childId: String(row.child_id),
+      userId: String(row.user_id),
+      ossKey: String(row.oss_key),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      createdAt: Number(row.created_at),
+    }));
   }
 }

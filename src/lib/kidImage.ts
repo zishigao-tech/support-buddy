@@ -3,7 +3,9 @@
  */
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { loadAgeProfile } from '@/config/ageProfile';
+import { getActiveChildName } from '@/config/childProfiles';
 import { buildChildSafetyRules } from '@/config/childPrompt';
+import { cloudChatComplete, cloudGenerateImage, loadCloudAuth } from '@/config/cloudSync';
 import {
   STORYBOOK_TOTAL_PAGES,
   buildCoverPlanPrompt,
@@ -74,13 +76,6 @@ export async function readArtworkDataUrl(path: string): Promise<string> {
 }
 
 export async function generateKidImage(input: GenerateKidImageInput): Promise<GeneratedKidImage> {
-  if (!isTauri) {
-    throw new Error(ensureDesktopNotice());
-  }
-  const cfg = loadImageConfig();
-  if (!cfg.model) {
-    throw new Error('还没有配置绘本插画模型，请先到家长中心完成一键配置。');
-  }
   const prompt = buildSafeImagePrompt({
     subject: input.subject,
     style: input.style,
@@ -88,6 +83,22 @@ export async function generateKidImage(input: GenerateKidImageInput): Promise<Ge
     isContinuation: input.isContinuation,
     heroDesc: input.heroDesc,
   });
+
+  if (!isTauri) {
+    if (loadCloudAuth()) {
+      return cloudGenerateImage({
+        prompt,
+        size: input.size || '1K',
+        referenceImageDataUrl: input.referenceImageDataUrl,
+        student: getActiveChildName(),
+      });
+    }
+    throw new Error(ensureDesktopNotice());
+  }
+  const cfg = loadImageConfig();
+  if (!cfg.model) {
+    throw new Error('还没有配置绘本插画模型，请先到家长中心完成一键配置。');
+  }
 
   return invoke<GeneratedKidImage>('image_http_generate', {
     args: {
@@ -103,15 +114,19 @@ export async function generateKidImage(input: GenerateKidImageInput): Promise<Ge
 }
 
 async function runTextHelper(system: string, user: string): Promise<string> {
-  const creds = await resolveCompanionCredentials();
   const profile = loadAgeProfile();
   const safeSystem = `${buildChildSafetyRules(profile)}\n\n${system}`;
+  const messages = [
+    { role: 'system', content: safeSystem },
+    { role: 'user', content: user },
+  ];
+  if (!isTauri && loadCloudAuth()) {
+    return cloudChatComplete({ messages });
+  }
+  const creds = await resolveCompanionCredentials();
   return llmChatComplete({
     ...creds,
-    messages: [
-      { role: 'system', content: safeSystem },
-      { role: 'user', content: user },
-    ],
+    messages,
     emitDoneMarker: false,
   });
 }
@@ -120,7 +135,7 @@ async function runTextHelper(system: string, user: string): Promise<string> {
 export async function enhanceDrawingIdea(idea: string, style: ArtStyleId, isSketch = false): Promise<string> {
   const trimmed = idea.trim();
   if (!trimmed) return '';
-  if (!isTauri) return trimmed;
+  if (!isTauri && !loadCloudAuth()) return trimmed;
   try {
     const { system, user } = buildDrawingEnhancePrompt(trimmed, style, isSketch);
     const enhanced = (await runTextHelper(system, user)).trim();
@@ -139,7 +154,7 @@ export async function planStorybookCover(input: {
 }): Promise<StoryCoverPlan> {
   const profile = loadAgeProfile();
   const fallback = { idea: input.idea, heroName: input.heroName };
-  if (!isTauri) {
+  if (!isTauri && !loadCloudAuth()) {
     return parseCoverPlanResponse('', fallback);
   }
   try {
@@ -162,7 +177,7 @@ export async function planStorybookPage(input: {
   learningGoalHint?: string;
 }): Promise<StoryPagePlan> {
   const profile = loadAgeProfile();
-  if (!isTauri) {
+  if (!isTauri && !loadCloudAuth()) {
     return parseStoryPageResponse('', input.kidIdea);
   }
   try {

@@ -3,6 +3,7 @@ import {
   clearCloudAuth,
   cloudCreateChild,
   cloudCreateInvite,
+  cloudFetchAiStatus,
   cloudJoinByCode,
   cloudListChildren,
   cloudListMembers,
@@ -18,6 +19,7 @@ import {
   saveCloudServerUrl,
   setChildCloudBinding,
   type ChildCloudBinding,
+  type CloudAiStatus,
   type CloudAuthState,
   type CloudChildInvite,
   type CloudChildMember,
@@ -56,6 +58,7 @@ export default function CloudTab() {
 
   // Cloud children & bindings
   const [children, setChildren] = useState<CloudChildSummary[]>([]);
+  const [aiStatus, setAiStatus] = useState<CloudAiStatus | null>(null);
   const [bindings, setBindings] = useState<Record<string, ChildCloudBinding>>(() => loadCloudBindings());
   const [localProfiles, setLocalProfiles] = useState(() => loadChildProfiles());
   const [loadingChildren, setLoadingChildren] = useState(false);
@@ -79,8 +82,12 @@ export default function CloudTab() {
     setLoadingChildren(true);
     setErrorMsg('');
     try {
-      const list = await cloudListChildren();
+      const [list, status] = await Promise.all([
+        cloudListChildren(),
+        cloudFetchAiStatus().catch(() => null),
+      ]);
       setChildren(list);
+      setAiStatus(status);
       setBindings(loadCloudBindings());
       setLocalProfiles(loadChildProfiles());
     } catch (err) {
@@ -451,6 +458,31 @@ export default function CloudTab() {
                   </span>
                 </div>
                 <div className="mt-0.5 text-xs text-slate-500">账号：{auth.user.account}</div>
+                {aiStatus && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span
+                      className={`rounded-full px-2 py-0.5 ${
+                        aiStatus.chatEnabled ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      云 AI：{aiStatus.chatEnabled ? '已开启' : '未配置'}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 ${
+                        aiStatus.ossEnabled ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      OSS 媒体：{aiStatus.ossEnabled ? '已连接' : '未配置'}
+                    </span>
+                    {aiStatus.chatEnabled && (
+                      <span className="text-slate-500">
+                        今日剩余额度：对话 {aiStatus.quota.chat.remaining}/{aiStatus.quota.chat.limit} · 语音{' '}
+                        {aiStatus.quota.speech.remaining}/{aiStatus.quota.speech.limit} · 生图{' '}
+                        {aiStatus.quota.image.remaining}/{aiStatus.quota.image.limit}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

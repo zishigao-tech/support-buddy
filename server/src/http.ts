@@ -45,15 +45,19 @@ export function sendJson(res: ServerResponse, status: number, payload: unknown):
   res.end(body);
 }
 
-export async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
 
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > MAX_BODY_BYTES) {
-      throw new HttpError(413, 'PAYLOAD_TOO_LARGE', '请求体过大（上限 1 MB）。');
+    if (total > maxBytes) {
+      const mb = Math.round(maxBytes / (1024 * 1024));
+      throw new HttpError(413, 'PAYLOAD_TOO_LARGE', `请求体过大（上限 ${mb} MB）。`);
     }
     chunks.push(buf);
   }

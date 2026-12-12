@@ -6,6 +6,7 @@ import { builtinAIMembers, type AIMember } from '@/config/aiMembers';
 import { builtinProviders, mapProviderToRust } from '@/config/providers';
 import { loadAgeProfile } from '@/config/ageProfile';
 import { getActiveChildName } from '@/config/childProfiles';
+import { cloudChatStream, loadCloudAuth } from '@/config/cloudSync';
 import { loadKidMemory } from '@/config/kidMemory';
 import { getEnabledPromptCues } from '@/config/learnerMemory';
 import { buildCompanionSystemPrompt } from '@/config/childPrompt';
@@ -43,9 +44,69 @@ function mockResponse(data: any, status = 200): Response {
   });
 }
 
+function buildChatMessages(body: any) {
+  const { message, custom_prompt, history = [], aiName, index = 0, gamePrompt, imageDataUrl } = body;
+  const activeChild = getActiveChildName();
+  const systemPrompt = buildCompanionSystemPrompt({
+    aiName,
+    companionPrompt: custom_prompt,
+    profile: loadAgeProfile(),
+    memory: loadKidMemory(activeChild),
+    learningCues: getEnabledPromptCues(activeChild, 3),
+    gamePrompt,
+  });
+
+  const baseMessages: Array<{
+    role: string;
+    content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+  }> = [
+    { role: 'system', content: systemPrompt },
+    ...history.slice(-10).map((h: { role: string; content: string }) => ({
+      role: h.role === 'user' ? 'user' : 'assistant',
+      content: h.content,
+    })),
+  ];
+
+  const userMessage =
+    typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/')
+      ? {
+          role: 'user',
+          content: [
+            { type: 'image_url' as const, image_url: { url: imageDataUrl } },
+            { type: 'text' as const, text: (message || '').trim() || '请帮我看看这张图！' },
+          ],
+        }
+      : { role: 'user', content: message };
+  if (index === 0) {
+    baseMessages.push(userMessage);
+  } else {
+    baseMessages.splice(baseMessages.length - index, 0, userMessage);
+  }
+  return baseMessages;
+}
+
 export async function request(url: string, options: RequestInit = {}) {
+  const cleanUrl = url.split('?')[0];
+
   if (!isTauri) {
-    const token = localStorage.getItem('token');
+    const cloudAuth = loadCloudAuth();
+    if (cleanUrl === '/api/chat' && cloudAuth && typeof options.body === 'string') {
+      try {
+        const body = JSON.parse(options.body);
+        const readable = await cloudChatStream({ messages: buildChatMessages(body) });
+        return new Response(readable, {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            'Connection': 'keep-alive',
+          },
+        });
+      } catch (error: any) {
+        return mockResponse({ success: false, message: error?.message || '云端对话服务暂不可用' }, 502);
+      }
+    }
+
+    const token = cloudAuth?.token || localStorage.getItem('token');
     const headers = {
       'Content-Type': 'application/json',
       ...options.headers,
@@ -58,8 +119,6 @@ export async function request(url: string, options: RequestInit = {}) {
       headers,
     });
   }
-
-  const cleanUrl = url.split('?')[0];
 
   try {
     if (cleanUrl === '/api/init') {
@@ -106,47 +165,11 @@ export async function request(url: string, options: RequestInit = {}) {
 
     if (cleanUrl === '/api/chat') {
       const body = JSON.parse(options.body as string);
-      const { message, custom_prompt, history, aiName, index, model, providerId, gamePrompt, imageDataUrl } = body;
+      const { model, providerId } = body;
 
       const creds = await resolveCompanionCredentials(model, providerId);
-
       // 儿童守则统一在这里前置，调用方无法绕过
-      const activeChild = getActiveChildName();
-      const systemPrompt = buildCompanionSystemPrompt({
-        aiName,
-        companionPrompt: custom_prompt,
-        profile: loadAgeProfile(),
-        memory: loadKidMemory(activeChild),
-        learningCues: getEnabledPromptCues(activeChild, 3),
-        gamePrompt,
-      });
-
-      const baseMessages: Array<{
-        role: string;
-        content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
-      }> = [
-        { role: 'system', content: systemPrompt },
-        ...history.slice(-10).map((h: { role: string; content: string }) => ({
-          role: h.role === 'user' ? 'user' : 'assistant',
-          content: h.content,
-        })),
-      ];
-
-      const userMessage =
-        typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/')
-          ? {
-              role: 'user',
-              content: [
-                { type: 'image_url' as const, image_url: { url: imageDataUrl } },
-                { type: 'text' as const, text: (message || '').trim() || '请帮我看看这张图！' },
-              ],
-            }
-          : { role: 'user', content: message };
-      if (index === 0) {
-        baseMessages.push(userMessage);
-      } else {
-        baseMessages.splice(baseMessages.length - index, 0, userMessage);
-      }
+      const baseMessages = buildChatMessages(body);
 
       const readable = await llmChatReadableStream({
         ...creds,

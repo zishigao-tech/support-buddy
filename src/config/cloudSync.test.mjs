@@ -14,6 +14,8 @@ async function loadServerApi() {
   const typesUrl = toDataUrl(await srvRead('types.ts'));
   const authUrl = toDataUrl((await srvRead('auth.ts')).replaceAll('./types.js', typesUrl));
   const httpUrl = toDataUrl(await srvRead('http.ts'));
+  const aiProxyUrl = toDataUrl((await srvRead('aiProxy.ts')).replaceAll('./http.js', httpUrl));
+  const ossUrl = toDataUrl(await srvRead('oss.ts'));
   const storeUrl = toDataUrl((await srvRead('store.ts')).replaceAll('./types.js', typesUrl));
   const memUrl = toDataUrl(
     (await srvRead('memoryStore.ts'))
@@ -22,8 +24,10 @@ async function loadServerApi() {
   );
   const appUrl = toDataUrl(
     (await srvRead('app.ts'))
+      .replaceAll('./aiProxy.js', aiProxyUrl)
       .replaceAll('./auth.js', authUrl)
       .replaceAll('./http.js', httpUrl)
+      .replaceAll('./oss.js', ossUrl)
       .replaceAll('./store.js', storeUrl)
       .replaceAll('./types.js', typesUrl),
   );
