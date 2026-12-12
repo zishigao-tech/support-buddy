@@ -41,6 +41,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be at least 32 characters}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       REGISTRATION_INVITE_CODE: ${REGISTRATION_INVITE_CODE:-}
+      ADMIN_ACCOUNTS: ${ADMIN_ACCOUNTS:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_CHAT_BASE_URL: ${AI_CHAT_BASE_URL:-https://token-plan.maas.qianwenaiapi.com/v1}
       AI_CHAT_MODEL: ${AI_CHAT_MODEL:-qwen3.5-plus}

@@ -84,33 +84,40 @@ export async function generateKidImage(input: GenerateKidImageInput): Promise<Ge
     heroDesc: input.heroDesc,
   });
 
+  const runServerImage = () =>
+    cloudGenerateImage({
+      prompt,
+      size: input.size || '1K',
+      referenceImageDataUrl: input.referenceImageDataUrl,
+      student: getActiveChildName(),
+    });
+
   if (!isTauri) {
-    if (loadCloudAuth()) {
-      return cloudGenerateImage({
-        prompt,
-        size: input.size || '1K',
-        referenceImageDataUrl: input.referenceImageDataUrl,
-        student: getActiveChildName(),
-      });
-    }
+    if (loadCloudAuth()) return runServerImage();
     throw new Error(ensureDesktopNotice());
   }
   const cfg = loadImageConfig();
   if (!cfg.model) {
+    if (loadCloudAuth()) return runServerImage();
     throw new Error('还没有配置绘本插画模型，请先到家长中心完成一键配置。');
   }
 
-  return invoke<GeneratedKidImage>('image_http_generate', {
-    args: {
-      prompt,
-      model: cfg.model,
-      size: input.size || '1K',
-      baseUrl: cfg.httpBase,
-      providerId: cfg.providerId || undefined,
-      referenceImagePath: input.referenceImagePath || undefined,
-      referenceImageDataUrl: input.referenceImageDataUrl || undefined,
-    },
-  });
+  try {
+    return await invoke<GeneratedKidImage>('image_http_generate', {
+      args: {
+        prompt,
+        model: cfg.model,
+        size: input.size || '1K',
+        baseUrl: cfg.httpBase,
+        providerId: cfg.providerId || undefined,
+        referenceImagePath: input.referenceImagePath || undefined,
+        referenceImageDataUrl: input.referenceImageDataUrl || undefined,
+      },
+    });
+  } catch (localErr) {
+    if (loadCloudAuth()) return runServerImage();
+    throw localErr;
+  }
 }
 
 async function runTextHelper(system: string, user: string): Promise<string> {
@@ -123,12 +130,17 @@ async function runTextHelper(system: string, user: string): Promise<string> {
   if (!isTauri && loadCloudAuth()) {
     return cloudChatComplete({ messages });
   }
-  const creds = await resolveCompanionCredentials();
-  return llmChatComplete({
-    ...creds,
-    messages,
-    emitDoneMarker: false,
-  });
+  try {
+    const creds = await resolveCompanionCredentials();
+    return await llmChatComplete({
+      ...creds,
+      messages,
+      emitDoneMarker: false,
+    });
+  } catch (localErr) {
+    if (loadCloudAuth()) return cloudChatComplete({ messages });
+    throw localErr;
+  }
 }
 
 /** 润色孩子的画画描述；若文本模型暂不可用，降级为直接用原话生图 */

@@ -9,12 +9,22 @@ export interface KidMemory {
   interests: string[];
 }
 
+export interface DailyLimitOverrides {
+  chat?: number;
+  speech?: number;
+  image?: number;
+}
+
 export interface UserRecord {
   id: string;
   account: string;
   displayName: string;
   role: UserRole;
   passwordHash: string;
+  isAdmin: boolean;
+  disabledAt?: number;
+  aiEnabled: boolean;
+  customDailyLimits?: DailyLimitOverrides;
   createdAt: number;
   updatedAt: number;
 }
@@ -24,7 +34,58 @@ export interface PublicUser {
   account: string;
   displayName: string;
   role: UserRole;
+  isAdmin: boolean;
+  aiEnabled: boolean;
   createdAt: number;
+}
+
+export interface AdminUserView extends PublicUser {
+  disabledAt?: number;
+  customDailyLimits?: DailyLimitOverrides;
+  childCount: number;
+}
+
+export interface RegistrationSetting {
+  enabled: boolean;
+  code: string;
+}
+
+export interface AnnouncementSetting {
+  enabled: boolean;
+  text: string;
+  level: 'info' | 'warning';
+}
+
+export interface AppReleaseSetting {
+  latestVersion: string;
+  minVersion: string;
+  downloadUrl: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+}
+
+export interface LastBackupSetting {
+  at: number;
+  ossKey: string;
+  sizeBytes: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface AppSettingsMap {
+  registration?: RegistrationSetting;
+  announcement?: AnnouncementSetting;
+  release?: AppReleaseSetting;
+  lastBackup?: LastBackupSetting;
+}
+
+export interface SystemStats {
+  users: number;
+  activeUsers: number;
+  disabledUsers: number;
+  children: number;
+  sessions: number;
+  mediaAssets: number;
 }
 
 export interface ChildRecord {
@@ -130,12 +191,14 @@ export interface MediaAssetRecord {
   createdAt: number;
 }
 
-export function toPublicUser(user: UserRecord): PublicUser {
+export function toPublicUser(user: UserRecord, forceAdmin = false): PublicUser {
   return {
     id: user.id,
     account: user.account,
     displayName: user.displayName,
     role: user.role,
+    isAdmin: user.isAdmin || forceAdmin,
+    aiEnabled: user.aiEnabled,
     createdAt: user.createdAt,
   };
 }

@@ -29,6 +29,8 @@ export interface CloudUser {
   account: string;
   displayName: string;
   role: CloudUserRole;
+  isAdmin?: boolean;
+  aiEnabled?: boolean;
   createdAt: number;
 }
 
@@ -114,6 +116,62 @@ export interface CloudMediaAsset {
   createdAt: number;
 }
 
+export interface AppRuntimeConfig {
+  registrationRequired: boolean;
+  announcement: { enabled: boolean; text: string; level: 'info' | 'warning' };
+  release: {
+    latestVersion: string;
+    minVersion: string;
+    downloadUrl: string;
+    releaseNotes: string;
+    forceUpdate: boolean;
+  };
+}
+
+export interface AdminOverview {
+  stats: {
+    users: number;
+    activeUsers: number;
+    disabledUsers: number;
+    children: number;
+    sessions: number;
+    mediaAssets: number;
+  };
+  aiConfigured: boolean;
+  ossEnabled: boolean;
+  defaultLimits: { chat: number; speech: number; image: number };
+  aiToday: { chat: number; speech: number; image: number };
+  settings: {
+    registration: { enabled: boolean; code: string };
+    announcement: { enabled: boolean; text: string; level: 'info' | 'warning' };
+    release: {
+      latestVersion: string;
+      minVersion: string;
+      downloadUrl: string;
+      releaseNotes: string;
+      forceUpdate: boolean;
+    };
+    lastBackup: {
+      at: number;
+      ossKey: string;
+      sizeBytes: number;
+      ok: boolean;
+      error?: string;
+    } | null;
+  };
+}
+
+export interface AdminUserItem extends CloudUser {
+  disabledAt?: number;
+  customDailyLimits?: { chat?: number; speech?: number; image?: number };
+  childCount: number;
+  todayQuota: {
+    chat: CloudAiQuotaBucket;
+    speech: CloudAiQuotaBucket;
+    image: CloudAiQuotaBucket;
+  };
+}
+
 const AUTH_KEY = 'supportbuddy.cloud.auth.v1';
 const SERVER_URL_KEY = 'supportbuddy.cloud.serverUrl.v1';
 const BINDINGS_KEY = 'supportbuddy.cloud.bindings.v1';
@@ -138,13 +196,27 @@ export function normalizeServerUrl(raw: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
-export function loadCloudServerUrl(): string {
+/** 打包期内置的默认云服务器地址（如正式 APK 打包注入 VITE_CLOUD_SERVER_URL=https://xixingjiaoyu.cn） */
+export function getDefaultCloudServerUrl(): string {
   try {
-    if (typeof localStorage === 'undefined') return '';
-    return normalizeServerUrl(localStorage.getItem(SERVER_URL_KEY) || '');
+    const envUrl = (import.meta as { env?: { VITE_CLOUD_SERVER_URL?: string } })?.env
+      ?.VITE_CLOUD_SERVER_URL;
+    return typeof envUrl === 'string' ? normalizeServerUrl(envUrl) : '';
   } catch {
     return '';
   }
+}
+
+export function loadCloudServerUrl(): string {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = normalizeServerUrl(localStorage.getItem(SERVER_URL_KEY) || '');
+      if (saved) return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return getDefaultCloudServerUrl();
 }
 
 export function saveCloudServerUrl(url: string): string {
@@ -883,4 +955,88 @@ export async function cloudUploadChildMedia(
     },
   );
   return data.asset;
+}
+
+// ============ M4: 公开公告/版本检查与超管后台 API ============
+
+export function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function cloudFetchAppConfig(
+  opts?: { serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<AppRuntimeConfig> {
+  return apiJson<AppRuntimeConfig>('/api/app/config', {
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+}
+
+export async function adminFetchOverview(
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<AdminOverview> {
+  return apiJson<AdminOverview>('/api/admin/overview', {
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+}
+
+export async function adminListUsers(
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<AdminUserItem[]> {
+  const data = await apiJson<{ users: AdminUserItem[] }>('/api/admin/users', {
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+  return data.users;
+}
+
+export async function adminUpdateUser(
+  userId: string,
+  patch: {
+    disabled?: boolean;
+    aiEnabled?: boolean;
+    customDailyLimits?: { chat?: number; speech?: number; image?: number } | null;
+  },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<void> {
+  await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: patch,
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
+}
+
+export async function adminUpdateSettings(
+  settings: {
+    registration?: { enabled: boolean; code: string };
+    announcement?: { enabled: boolean; text: string; level: 'info' | 'warning' };
+    release?: {
+      latestVersion: string;
+      minVersion: string;
+      downloadUrl: string;
+      releaseNotes: string;
+      forceUpdate: boolean;
+    };
+  },
+  opts?: { token?: string; serverUrl?: string; fetchImpl?: typeof fetch },
+): Promise<void> {
+  await apiJson('/api/admin/settings', {
+    method: 'PUT',
+    body: settings,
+    token: requireToken(opts?.token),
+    serverUrl: opts?.serverUrl,
+    fetchImpl: opts?.fetchImpl,
+  });
 }

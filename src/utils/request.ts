@@ -167,15 +167,22 @@ export async function request(url: string, options: RequestInit = {}) {
       const body = JSON.parse(options.body as string);
       const { model, providerId } = body;
 
-      const creds = await resolveCompanionCredentials(model, providerId);
       // 儿童守则统一在这里前置，调用方无法绕过
       const baseMessages = buildChatMessages(body);
 
-      const readable = await llmChatReadableStream({
-        ...creds,
-        messages: baseMessages,
-        emitDoneMarker: false,
-      });
+      let readable: ReadableStream<Uint8Array>;
+      try {
+        const creds = await resolveCompanionCredentials(model, providerId);
+        readable = await llmChatReadableStream({
+          ...creds,
+          messages: baseMessages,
+          emitDoneMarker: false,
+        });
+      } catch (localErr) {
+        // 安卓平板 / 桌面端未配置本机 Key 时，若已登录云账号则自动走服务端 AI 代理
+        if (!loadCloudAuth()) throw localErr;
+        readable = await cloudChatStream({ messages: baseMessages });
+      }
 
       return new Response(readable, {
         headers: {

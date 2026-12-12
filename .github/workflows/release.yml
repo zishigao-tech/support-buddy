@@ -9,6 +9,10 @@ on:
         description: Optional release tag (e.g. v0.1.0). Leave empty for a branch APK test build.
         required: false
         type: string
+      cloud_server_url:
+        description: Optional built-in cloud server URL baked into APK (e.g. https://xixingjiaoyu.cn).
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -115,6 +119,8 @@ jobs:
           chmod +x src-tauri/gen/android/gradlew
 
       - name: Build Android ARM64 APK
+        env:
+          VITE_CLOUD_SERVER_URL: ${{ inputs.cloud_server_url || vars.VITE_CLOUD_SERVER_URL || '' }}
         run: npx tauri android build --apk --target aarch64
 
       - name: Align, sign, and verify APK

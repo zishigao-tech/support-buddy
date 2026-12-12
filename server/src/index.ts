@@ -24,12 +24,18 @@ await store.init();
 
 const ai = createAiConfigFromEnv(process.env);
 const mediaStore = createOssStoreFromEnv(process.env);
+const adminAccounts = (process.env.ADMIN_ACCOUNTS || '')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
 
 const server = createApiServer({
   store,
   jwtSecret: effectiveSecret,
   corsOrigin: process.env.CORS_ORIGIN || '',
   registrationInviteCode: (process.env.REGISTRATION_INVITE_CODE || '').trim(),
+  adminAccounts,
+  bootstrapFirstAdmin: !isProd && !databaseUrl && adminAccounts.length === 0,
   ai,
   mediaStore,
 });

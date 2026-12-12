@@ -31,7 +31,11 @@ import { MemoryMediaStore, type MediaObjectStore } from './oss.js';
 import { StoreError, type Store } from './store.js';
 import {
   toPublicUser,
+  type AnnouncementSetting,
+  type AppReleaseSetting,
+  type DailyLimitOverrides,
   type KidMemory,
+  type RegistrationSetting,
   type SyncBlobInput,
   type SyncBlobKind,
   type SyncModule,
@@ -44,8 +48,12 @@ export interface AppConfig {
   store: Store;
   jwtSecret: string;
   corsOrigin?: string;
-  /** 可选内测注册码：设置后注册账号必须填写匹配值 */
+  /** 可选内测注册码：设置后注册账号必须填写匹配值（可在超管后台动态覆盖） */
   registrationInviteCode?: string;
+  /** 逗号分隔或数组形式的超管账号列表（如手机号/用户名） */
+  adminAccounts?: string[];
+  /** 本地内存预览模式可设为 true，让首个注册账号自动成为超管便于体验 */
+  bootstrapFirstAdmin?: boolean;
   tokenTtlSeconds?: number;
   now?: () => number;
   ai?: AiProxyConfig;
@@ -271,19 +279,94 @@ function mapStoreError(err: StoreError): HttpError {
   }
 }
 
+function parseDailyLimitOverrides(raw: unknown): DailyLimitOverrides | null {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'INVALID_INPUT', 'customDailyLimits 必须是对象或 null。');
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: DailyLimitOverrides = {};
+  for (const key of ['chat', 'speech', 'image'] as const) {
+    if (obj[key] === undefined || obj[key] === null || obj[key] === '') continue;
+    const n = Number(obj[key]);
+    if (!Number.isInteger(n) || n < 0 || n > 10000) {
+      throw new HttpError(400, 'INVALID_INPUT', `${key} 每日额度需为 0-10000 的整数。`);
+    }
+    out[key] = n;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseRegistrationSetting(raw: unknown): RegistrationSetting {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'INVALID_INPUT', 'registration 配置无效。');
+  }
+  const obj = raw as { enabled?: unknown; code?: unknown };
+  const enabled = Boolean(obj.enabled);
+  const code = typeof obj.code === 'string' ? obj.code.trim().slice(0, 32) : '';
+  if (enabled && code.length < 4) {
+    throw new HttpError(400, 'INVALID_INPUT', '开启注册口令时，口令长度需在 4-32 位之间。');
+  }
+  return { enabled, code };
+}
+
+function parseAnnouncementSetting(raw: unknown): AnnouncementSetting {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'INVALID_INPUT', 'announcement 配置无效。');
+  }
+  const obj = raw as { enabled?: unknown; text?: unknown; level?: unknown };
+  const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 200) : '';
+  const level = obj.level === 'warning' ? 'warning' : 'info';
+  return { enabled: Boolean(obj.enabled) && Boolean(text), text, level };
+}
+
+function parseReleaseSetting(raw: unknown): AppReleaseSetting {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'INVALID_INPUT', 'release 配置无效。');
+  }
+  const obj = raw as Record<string, unknown>;
+  const cleanVer = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 24) : '');
+  const downloadUrl = typeof obj.downloadUrl === 'string' ? obj.downloadUrl.trim().slice(0, 300) : '';
+  if (downloadUrl && !/^https?:\/\//i.test(downloadUrl)) {
+    throw new HttpError(400, 'INVALID_INPUT', '下载地址必须以 http:// 或 https:// 开头。');
+  }
+  return {
+    latestVersion: cleanVer(obj.latestVersion),
+    minVersion: cleanVer(obj.minVersion),
+    downloadUrl,
+    releaseNotes: typeof obj.releaseNotes === 'string' ? obj.releaseNotes.trim().slice(0, 300) : '',
+    forceUpdate: Boolean(obj.forceUpdate),
+  };
+}
+
 export function createApp(config: AppConfig): RequestListener {
   const {
     store,
     jwtSecret,
     corsOrigin = '',
     registrationInviteCode = '',
+    bootstrapFirstAdmin = false,
     tokenTtlSeconds = 30 * 24 * 3600,
   } = config;
+  const adminAccountSet = new Set(
+    (config.adminAccounts ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean),
+  );
   const getNow = config.now ?? (() => Date.now());
   const loginLimiter = new LoginRateLimiter();
   const aiConfig = config.ai ?? createAiConfigFromEnv({});
   const quotaLimiter = new DailyQuotaLimiter(aiConfig.dailyLimits);
   const mediaStore = config.mediaStore ?? new MemoryMediaStore(false);
+
+  const isUserAdmin = (user: UserRecord) => user.isAdmin || adminAccountSet.has(user.account);
+
+  async function effectiveRegistrationPolicy(): Promise<RegistrationSetting> {
+    const settings = await store.getAppSettings();
+    if (settings.registration) return settings.registration;
+    return {
+      enabled: Boolean(registrationInviteCode),
+      code: registrationInviteCode,
+    };
+  }
 
   async function requireAuth(req: IncomingMessage): Promise<UserRecord> {
     const token = extractBearerToken(req);
@@ -292,7 +375,24 @@ export function createApp(config: AppConfig): RequestListener {
     if (!payload) throw new HttpError(401, 'INVALID_TOKEN', '登录已过期或凭证无效，请重新登录。');
     const user = await store.findUserById(payload.sub);
     if (!user) throw new HttpError(401, 'UNAUTHORIZED', '账号不存在，请重新登录。');
+    if (user.disabledAt) {
+      throw new HttpError(403, 'ACCOUNT_DISABLED', '该账号已被管理员停用，请联系机构负责人。');
+    }
     return user;
+  }
+
+  async function requireAdmin(req: IncomingMessage): Promise<UserRecord> {
+    const user = await requireAuth(req);
+    if (!isUserAdmin(user)) {
+      throw new HttpError(403, 'ADMIN_REQUIRED', '仅超级管理员可访问后台管控。');
+    }
+    return user;
+  }
+
+  function ensureAiAllowed(user: UserRecord): void {
+    if (!user.aiEnabled) {
+      throw new HttpError(403, 'AI_DISABLED_FOR_USER', '当前账号的云端 AI 权限已被管理员关闭。');
+    }
   }
 
   async function requireChildAccess(childId: string, userId: string) {
@@ -327,11 +427,29 @@ export function createApp(config: AppConfig): RequestListener {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/app/config') {
+        const settings = await store.getAppSettings();
+        const reg = await effectiveRegistrationPolicy();
+        sendJson(res, 200, {
+          registrationRequired: reg.enabled,
+          announcement: settings.announcement ?? { enabled: false, text: '', level: 'info' },
+          release: settings.release ?? {
+            latestVersion: '',
+            minVersion: '',
+            downloadUrl: '',
+            releaseNotes: '',
+            forceUpdate: false,
+          },
+        });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/auth/register') {
         const body = await readJsonBody(req);
-        if (registrationInviteCode) {
+        const regPolicy = await effectiveRegistrationPolicy();
+        if (regPolicy.enabled && regPolicy.code) {
           const provided = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : '';
-          if (provided !== registrationInviteCode) {
+          if (provided !== regPolicy.code) {
             throw new HttpError(403, 'REGISTRATION_CLOSED', '内测注册码无效，请联系机构获取。');
           }
         }
@@ -340,6 +458,9 @@ export function createApp(config: AppConfig): RequestListener {
         const displayName = parseDisplayName(body.displayName);
         const role = parseRole(body.role);
         const now = getNow();
+        const grantAdmin =
+          adminAccountSet.has(account) ||
+          (bootstrapFirstAdmin && (await store.countUsers()) === 0);
 
         const user = await store.createUser({
           id: `usr_${randomUUID()}`,
@@ -347,10 +468,11 @@ export function createApp(config: AppConfig): RequestListener {
           displayName,
           role,
           passwordHash: hashPassword(password),
+          isAdmin: grantAdmin,
           now,
         });
         const token = signToken(user.id, user.role, jwtSecret, tokenTtlSeconds, now);
-        sendJson(res, 201, { token, user: toPublicUser(user) });
+        sendJson(res, 201, { token, user: toPublicUser(user, isUserAdmin(user)) });
         return;
       }
 
@@ -373,16 +495,19 @@ export function createApp(config: AppConfig): RequestListener {
           loginLimiter.recordFailure(rateKey, now);
           throw new HttpError(401, 'INVALID_CREDENTIALS', '账号或密码错误。');
         }
+        if (user.disabledAt) {
+          throw new HttpError(403, 'ACCOUNT_DISABLED', '该账号已被管理员停用，请联系机构负责人。');
+        }
 
         loginLimiter.clear(rateKey);
         const token = signToken(user.id, user.role, jwtSecret, tokenTtlSeconds, now);
-        sendJson(res, 200, { token, user: toPublicUser(user) });
+        sendJson(res, 200, { token, user: toPublicUser(user, isUserAdmin(user)) });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
         const user = await requireAuth(req);
-        sendJson(res, 200, { user: toPublicUser(user) });
+        sendJson(res, 200, { user: toPublicUser(user, isUserAdmin(user)) });
         return;
       }
 
@@ -624,24 +749,25 @@ export function createApp(config: AppConfig): RequestListener {
 
       if (method === 'GET' && pathname === '/api/ai/status') {
         const user = await requireAuth(req);
-        const enabled = Boolean(aiConfig.apiKey);
+        const enabled = Boolean(aiConfig.apiKey) && user.aiEnabled;
         sendJson(res, 200, {
           chatEnabled: enabled,
           speechEnabled: enabled,
           imageEnabled: enabled,
           ossEnabled: mediaStore.enabled,
-          quota: quotaLimiter.status(user.id, getNow()),
+          quota: quotaLimiter.status(user.id, getNow(), user.customDailyLimits),
         });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/ai/chat') {
         const user = await requireAuth(req);
+        ensureAiAllowed(user);
         const body = await readJsonBody(req, 8 * 1024 * 1024);
         if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 40) {
           throw new HttpError(400, 'INVALID_INPUT', 'messages 需为 1-40 条消息数组。');
         }
-        quotaLimiter.consume(user.id, 'chat', getNow());
+        quotaLimiter.consume(user.id, 'chat', getNow(), user.customDailyLimits);
         await streamChatCompletion(
           aiConfig,
           {
@@ -656,12 +782,13 @@ export function createApp(config: AppConfig): RequestListener {
 
       if (method === 'POST' && pathname === '/api/ai/speech/tts') {
         const user = await requireAuth(req);
+        ensureAiAllowed(user);
         const body = await readJsonBody(req);
         const text = requireString(body.text, '朗读文本').trim();
         if (!text || text.length > 500) {
           throw new HttpError(400, 'INVALID_INPUT', '朗读文本需在 1-500 字之间。');
         }
-        quotaLimiter.consume(user.id, 'speech', getNow());
+        quotaLimiter.consume(user.id, 'speech', getNow(), user.customDailyLimits);
         const mp3 = await synthesizeSpeech(aiConfig, {
           text,
           voice: typeof body.voice === 'string' ? body.voice : undefined,
@@ -678,12 +805,13 @@ export function createApp(config: AppConfig): RequestListener {
 
       if (method === 'POST' && pathname === '/api/ai/speech/asr') {
         const user = await requireAuth(req);
+        ensureAiAllowed(user);
         const body = await readJsonBody(req, 12 * 1024 * 1024);
         const audioBase64 = requireString(body.audioBase64, '音频数据').trim();
         if (!audioBase64) {
           throw new HttpError(400, 'INVALID_INPUT', '缺少音频数据。');
         }
-        quotaLimiter.consume(user.id, 'speech', getNow());
+        quotaLimiter.consume(user.id, 'speech', getNow(), user.customDailyLimits);
         const text = await transcribeSpeech(aiConfig, {
           audioBase64,
           mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
@@ -698,6 +826,7 @@ export function createApp(config: AppConfig): RequestListener {
 
       if (method === 'POST' && pathname === '/api/ai/image') {
         const user = await requireAuth(req);
+        ensureAiAllowed(user);
         const body = await readJsonBody(req, 8 * 1024 * 1024);
         const prompt = requireString(body.prompt, '画面描述').trim();
         if (!prompt || prompt.length > 1200) {
@@ -707,7 +836,7 @@ export function createApp(config: AppConfig): RequestListener {
         if (childId) {
           await requireChildAccess(childId, user.id);
         }
-        quotaLimiter.consume(user.id, 'image', getNow());
+        quotaLimiter.consume(user.id, 'image', getNow(), user.customDailyLimits);
         const generated = await generateImage(aiConfig, {
           prompt,
           size: typeof body.size === 'string' ? body.size : undefined,
@@ -816,6 +945,130 @@ export function createApp(config: AppConfig): RequestListener {
         res.setHeader('Content-Length', obj.body.length);
         res.setHeader('Cache-Control', 'private, max-age=3600');
         res.end(obj.body);
+        return;
+      }
+
+      // ============ M4: 超级管理员总控后台（账号 / AI 额度 / 公告 / 版本 / 备份） ============
+
+      if (method === 'GET' && pathname === '/api/admin/overview') {
+        await requireAdmin(req);
+        const [stats, settings, reg] = await Promise.all([
+          store.getSystemStats(),
+          store.getAppSettings(),
+          effectiveRegistrationPolicy(),
+        ]);
+        sendJson(res, 200, {
+          stats,
+          aiConfigured: Boolean(aiConfig.apiKey),
+          ossEnabled: mediaStore.enabled,
+          defaultLimits: aiConfig.dailyLimits,
+          aiToday: quotaLimiter.globalSummary(getNow()),
+          settings: {
+            registration: reg,
+            announcement: settings.announcement ?? { enabled: false, text: '', level: 'info' },
+            release: settings.release ?? {
+              latestVersion: '',
+              minVersion: '',
+              downloadUrl: '',
+              releaseNotes: '',
+              forceUpdate: false,
+            },
+            lastBackup: settings.lastBackup ?? null,
+          },
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/users') {
+        await requireAdmin(req);
+        const users = await store.listAllUsers();
+        const now = getNow();
+        sendJson(res, 200, {
+          users: users.map((u) => ({
+            ...u,
+            isAdmin: u.isAdmin || adminAccountSet.has(u.account),
+            todayQuota: quotaLimiter.status(u.id, now, u.customDailyLimits),
+          })),
+        });
+        return;
+      }
+
+      const adminUserParams = matchPath('/api/admin/users/:userId', pathname);
+      if (adminUserParams && method === 'PATCH') {
+        const admin = await requireAdmin(req);
+        const body = await readJsonBody(req);
+        const targetId = adminUserParams.userId;
+        if (targetId === admin.id && body.disabled === true) {
+          throw new HttpError(400, 'CANNOT_DISABLE_SELF', '不能停用当前正在登录的管理员账号。');
+        }
+        const patch: {
+          disabled?: boolean;
+          aiEnabled?: boolean;
+          customDailyLimits?: DailyLimitOverrides | null;
+          now: number;
+        } = { now: getNow() };
+        if (typeof body.disabled === 'boolean') patch.disabled = body.disabled;
+        if (typeof body.aiEnabled === 'boolean') patch.aiEnabled = body.aiEnabled;
+        if (body.customDailyLimits !== undefined) {
+          patch.customDailyLimits = parseDailyLimitOverrides(body.customDailyLimits);
+        }
+        const updated = await store.updateUserAdmin(targetId, patch);
+        if (!updated) throw new HttpError(404, 'USER_NOT_FOUND', '未找到该用户。');
+        sendJson(res, 200, {
+          user: {
+            ...toPublicUser(updated, isUserAdmin(updated)),
+            ...(updated.disabledAt ? { disabledAt: updated.disabledAt } : {}),
+            ...(updated.customDailyLimits ? { customDailyLimits: updated.customDailyLimits } : {}),
+            todayQuota: quotaLimiter.status(updated.id, getNow(), updated.customDailyLimits),
+          },
+        });
+        return;
+      }
+
+      if (method === 'PUT' && pathname === '/api/admin/settings') {
+        const admin = await requireAdmin(req);
+        const body = await readJsonBody(req);
+        const now = getNow();
+        if (body.registration !== undefined) {
+          await store.setAppSetting(
+            'registration',
+            parseRegistrationSetting(body.registration),
+            admin.id,
+            now,
+          );
+        }
+        if (body.announcement !== undefined) {
+          await store.setAppSetting(
+            'announcement',
+            parseAnnouncementSetting(body.announcement),
+            admin.id,
+            now,
+          );
+        }
+        if (body.release !== undefined) {
+          await store.setAppSetting(
+            'release',
+            parseReleaseSetting(body.release),
+            admin.id,
+            now,
+          );
+        }
+        const settings = await store.getAppSettings();
+        const reg = await effectiveRegistrationPolicy();
+        sendJson(res, 200, {
+          settings: {
+            registration: reg,
+            announcement: settings.announcement ?? { enabled: false, text: '', level: 'info' },
+            release: settings.release ?? {
+              latestVersion: '',
+              minVersion: '',
+              downloadUrl: '',
+              releaseNotes: '',
+              forceUpdate: false,
+            },
+            lastBackup: settings.lastBackup ?? null,
+          },
+        });
         return;
       }
 

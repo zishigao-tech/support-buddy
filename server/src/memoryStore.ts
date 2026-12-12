@@ -1,6 +1,7 @@
 import {
   shouldReplaceSession,
   StoreError,
+  type AdminUserPatch,
   type CreateChildInput,
   type CreateInviteInput,
   type CreateUserInput,
@@ -8,6 +9,8 @@ import {
   type UpdateChildPatch,
 } from './store.js';
 import type {
+  AdminUserView,
+  AppSettingsMap,
   ChildInviteRecord,
   ChildMemberView,
   ChildRecord,
@@ -20,6 +23,7 @@ import type {
   SyncPushResult,
   SyncSessionInput,
   SyncSessionRecord,
+  SystemStats,
   UserRecord,
 } from './types.js';
 
@@ -40,6 +44,7 @@ export class MemoryStore implements Store {
   private readonly sessions = new Map<string, SyncSessionRecord>(); // key = `${childId}:${module}:${sessionId}`
   private readonly blobs = new Map<string, SyncBlobRecord>(); // key = `${childId}:${kind}`
   private readonly mediaAssets = new Map<string, MediaAssetRecord>();
+  private readonly settings: AppSettingsMap = {};
   private lastSyncCursor = 0;
 
   async init(): Promise<void> {}
@@ -58,6 +63,8 @@ export class MemoryStore implements Store {
       displayName: input.displayName,
       role: input.role,
       passwordHash: input.passwordHash,
+      isAdmin: Boolean(input.isAdmin),
+      aiEnabled: true,
       createdAt: input.now,
       updatedAt: input.now,
     };
@@ -372,5 +379,78 @@ export class MemoryStore implements Store {
       if (rec.childId === childId) out.push({ ...rec });
     }
     return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async countUsers(): Promise<number> {
+    return this.users.size;
+  }
+
+  async listAllUsers(): Promise<AdminUserView[]> {
+    const childCountByUser = new Map<string, number>();
+    for (const m of this.members.values()) {
+      const ch = this.children.get(m.childId);
+      if (!ch || ch.deletedAt) continue;
+      childCountByUser.set(m.userId, (childCountByUser.get(m.userId) ?? 0) + 1);
+    }
+    return [...this.users.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((u) => ({
+        id: u.id,
+        account: u.account,
+        displayName: u.displayName,
+        role: u.role,
+        isAdmin: u.isAdmin,
+        aiEnabled: u.aiEnabled,
+        ...(u.disabledAt ? { disabledAt: u.disabledAt } : {}),
+        ...(u.customDailyLimits ? { customDailyLimits: { ...u.customDailyLimits } } : {}),
+        childCount: childCountByUser.get(u.id) ?? 0,
+        createdAt: u.createdAt,
+      }));
+  }
+
+  async updateUserAdmin(userId: string, patch: AdminUserPatch): Promise<UserRecord | null> {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    if (patch.disabled !== undefined) {
+      user.disabledAt = patch.disabled ? patch.now : undefined;
+    }
+    if (patch.aiEnabled !== undefined) user.aiEnabled = patch.aiEnabled;
+    if (patch.isAdmin !== undefined) user.isAdmin = patch.isAdmin;
+    if (patch.customDailyLimits !== undefined) {
+      user.customDailyLimits =
+        patch.customDailyLimits === null ? undefined : { ...patch.customDailyLimits };
+    }
+    user.updatedAt = patch.now;
+    return { ...user };
+  }
+
+  async getSystemStats(): Promise<SystemStats> {
+    let disabledUsers = 0;
+    for (const u of this.users.values()) {
+      if (u.disabledAt) disabledUsers += 1;
+    }
+    let children = 0;
+    for (const c of this.children.values()) {
+      if (!c.deletedAt) children += 1;
+    }
+    return {
+      users: this.users.size,
+      activeUsers: this.users.size - disabledUsers,
+      disabledUsers,
+      children,
+      sessions: this.sessions.size,
+      mediaAssets: this.mediaAssets.size,
+    };
+  }
+
+  async getAppSettings(): Promise<AppSettingsMap> {
+    return structuredClone(this.settings);
+  }
+
+  async setAppSetting<K extends keyof AppSettingsMap>(
+    key: K,
+    value: NonNullable<AppSettingsMap[K]>,
+  ): Promise<void> {
+    this.settings[key] = structuredClone(value);
   }
 }

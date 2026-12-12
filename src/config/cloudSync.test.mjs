@@ -319,4 +319,10 @@ const parentStorage = createStorage();
   assert.equal(offlineRes.ok, false);
   assert.equal(offlineRes.offline, true);
   assert.equal(syncPack.loadAllLocalBooks().expression.sessions.length, 2);
+
+  // Semver comparison helper for release update banner
+  assert.equal(cloud.compareSemver('0.1.3', '0.1.2'), 1);
+  assert.equal(cloud.compareSemver('v0.1.2', '0.1.2'), 0);
+  assert.equal(cloud.compareSemver('0.1.10', '0.1.2'), 1);
+  assert.equal(cloud.compareSemver('0.1.1', '0.1.2'), -1);
 }

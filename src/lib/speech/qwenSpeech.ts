@@ -42,42 +42,50 @@ export async function synthesizeCloud(
   instructionOverride?: string,
 ): Promise<ArrayBuffer> {
   const instruction = instructionOverride ?? (config.tts.instruction || undefined);
-  if (!isTauri() && loadCloudAuth()) {
-    return cloudSpeechTts({
+  const runServerTts = () =>
+    cloudSpeechTts({
       text,
       voice,
       rate: config.tts.rate,
       instruction,
     });
+  if (!isTauri() && loadCloudAuth()) {
+    return runServerTts();
   }
   const providerId = config.providerId || undefined;
-  if (config.tts.engine === 'qwen') {
-    return invoke<ArrayBuffer>('speech_tts_synthesize', {
+  try {
+    if (config.tts.engine === 'qwen') {
+      return await invoke<ArrayBuffer>('speech_tts_synthesize', {
+        args: {
+          text,
+          model: config.tts.model,
+          voice,
+          rate: config.tts.rate,
+          format: 'mp3',
+          sampleRate: 24000,
+          instruction,
+          endpoint: config.endpoint,
+          providerId,
+        },
+      });
+    }
+    return await invoke<ArrayBuffer>('speech_http_tts', {
       args: {
         text,
         model: config.tts.model,
         voice,
         rate: config.tts.rate,
-        format: 'mp3',
         sampleRate: 24000,
         instruction,
-        endpoint: config.endpoint,
+        baseUrl: config.httpBase,
         providerId,
       },
     });
+  } catch (localErr) {
+    // 安卓/桌面端未配置本机语音 Key 时，若已登录云账号则自动切到服务端语音代理
+    if (loadCloudAuth()) return runServerTts();
+    throw localErr;
   }
-  return invoke<ArrayBuffer>('speech_http_tts', {
-    args: {
-      text,
-      model: config.tts.model,
-      voice,
-      rate: config.tts.rate,
-      sampleRate: 24000,
-      instruction,
-      baseUrl: config.httpBase,
-      providerId,
-    },
-  });
 }
 
 const MAX_PREFETCHED = 24;
@@ -310,7 +318,16 @@ export class TokenPlanRecognizer implements SpeechRecognizer {
               'x-speech-lang': lang,
             };
             if (config.providerId) headers['x-speech-provider'] = config.providerId;
-            text = await invoke<string>('speech_http_asr', audioIpcPayload(wavBytes), { headers });
+            try {
+              text = await invoke<string>('speech_http_asr', audioIpcPayload(wavBytes), { headers });
+            } catch (localErr) {
+              if (!loadCloudAuth()) throw localErr;
+              text = await cloudSpeechAsr({
+                audioBase64: bytesToBase64(wavBytes),
+                mimeType: 'audio/wav',
+                languageHints: lang ? [lang] : ['zh'],
+              });
+            }
           }
         }
         if (state === 'done') return;

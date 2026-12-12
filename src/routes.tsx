@@ -18,6 +18,7 @@ import KidGamePlay from './pages/kid/KidGamePlay';
 import KidStars from './pages/kid/KidStars';
 import { LessonGuard } from './pages/kid/components/ParentGate';
 import ParentArea from './pages/parent';
+import AdminPage from './pages/admin/AdminPage';
 import QuickLogPage from './pages/quick/QuickLogPage';
 
 export const router = createBrowserRouter([
@@ -51,6 +52,10 @@ export const router = createBrowserRouter([
     path: '/parent',
     element: <BasicLayout />,
     children: [{ index: true, element: <ParentArea /> }],
+  },
+  {
+    path: '/admin',
+    element: <AdminPage />,
   },
   {
     path: '/login',

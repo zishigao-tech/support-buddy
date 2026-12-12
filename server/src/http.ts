@@ -34,7 +34,7 @@ export function applySecurityHeaders(
     }
   }
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
 }
 
 export function sendJson(res: ServerResponse, status: number, payload: unknown): void {

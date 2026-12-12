@@ -6,6 +6,7 @@ import { isLessonAreaUnlocked, lessonUnlockLeftMinutes } from '@/config/lessonGa
 import { COGNITION_MODULE, EXPRESSION_MODULE } from '@/config/lessonModules';
 import { unlockParentArea } from '@/config/parentGate';
 import { KidProvider, useKid } from './KidContext';
+import { AppRuntimeBanner } from './components/AppRuntimeBanner';
 import { ParentCornerBadge, ParentGateDialog } from './components/ParentGate';
 import { MUSIC_CHAT_ID, PLAYGROUND_CHAT_ID, READING_CHAT_ID } from './kidRoutes';
 
@@ -313,6 +314,7 @@ function KidShell() {
         </header>
       )}
       <main className={`flex min-h-0 flex-1 flex-col ${hideMainHeader ? 'pt-[max(10px,env(safe-area-inset-top))]' : ''}`}>
+        <AppRuntimeBanner />
         <Outlet />
       </main>
       <BadgeCelebration />

@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { HttpError } from './http.js';
+import type { DailyLimitOverrides } from './types.js';
 
 export type QuotaBucket = 'chat' | 'speech' | 'image';
 
@@ -71,10 +72,11 @@ export class DailyQuotaLimiter {
     return `${beijingDayKey(nowMs)}:${userId}:${bucket}`;
   }
 
-  status(userId: string, nowMs = Date.now()) {
+  status(userId: string, nowMs = Date.now(), overrides?: DailyLimitOverrides) {
     const read = (bucket: QuotaBucket) => {
       const used = this.counts.get(this.key(userId, bucket, nowMs)) ?? 0;
-      const limit = this.limits[bucket];
+      const custom = overrides?.[bucket];
+      const limit = typeof custom === 'number' && Number.isInteger(custom) && custom >= 0 ? custom : this.limits[bucket];
       return { used, limit, remaining: Math.max(0, limit - used) };
     };
     return {
@@ -84,10 +86,27 @@ export class DailyQuotaLimiter {
     };
   }
 
-  consume(userId: string, bucket: QuotaBucket, nowMs = Date.now()): void {
+  globalSummary(nowMs = Date.now()): Record<QuotaBucket, number> {
+    const prefix = `${beijingDayKey(nowMs)}:`;
+    const totals: Record<QuotaBucket, number> = { chat: 0, speech: 0, image: 0 };
+    for (const [k, count] of this.counts.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      const bucket = k.slice(k.lastIndexOf(':') + 1) as QuotaBucket;
+      if (bucket in totals) totals[bucket] += count;
+    }
+    return totals;
+  }
+
+  consume(
+    userId: string,
+    bucket: QuotaBucket,
+    nowMs = Date.now(),
+    overrides?: DailyLimitOverrides,
+  ): void {
     const k = this.key(userId, bucket, nowMs);
     const used = this.counts.get(k) ?? 0;
-    const limit = this.limits[bucket];
+    const custom = overrides?.[bucket];
+    const limit = typeof custom === 'number' && Number.isInteger(custom) && custom >= 0 ? custom : this.limits[bucket];
     if (used >= limit) {
       throw new HttpError(
         429,

@@ -5,6 +5,7 @@ import { Pool, type QueryResult, type QueryResultRow } from 'pg';
 import {
   shouldReplaceSession,
   StoreError,
+  type AdminUserPatch,
   type CreateChildInput,
   type CreateInviteInput,
   type CreateUserInput,
@@ -12,10 +13,13 @@ import {
   type UpdateChildPatch,
 } from './store.js';
 import type {
+  AdminUserView,
+  AppSettingsMap,
   ChildInviteRecord,
   ChildMemberView,
   ChildRecord,
   ChildSummary,
+  DailyLimitOverrides,
   KidMemory,
   MediaAssetRecord,
   MemberRole,
@@ -28,6 +32,7 @@ import type {
   SyncSessionInput,
   SyncSessionRecord,
   SyncSubject,
+  SystemStats,
   UserRecord,
   UserRole,
 } from './types.js';
@@ -49,12 +54,8 @@ export interface PgPoolLike {
   end(): Promise<void>;
 }
 
-const MIGRATION_001_PATH = join(
-  dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'migrations',
-  '001_init.sql',
-);
+const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+const MIGRATION_FILES = ['001_init.sql', '002_admin_controls.sql'];
 
 function parseKidMemory(raw: unknown): KidMemory {
   if (!raw || typeof raw !== 'object') return { interests: [] };
@@ -72,13 +73,29 @@ function parseKidMemory(raw: unknown): KidMemory {
   return nickname ? { nickname, interests } : { interests };
 }
 
+function parseDailyLimits(raw: unknown): DailyLimitOverrides | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: DailyLimitOverrides = {};
+  for (const k of ['chat', 'speech', 'image'] as const) {
+    const v = Number(obj[k]);
+    if (Number.isInteger(v) && v >= 0) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function mapUser(row: QueryResultRow): UserRecord {
+  const customDailyLimits = parseDailyLimits(row.custom_daily_limits);
   return {
     id: String(row.id),
     account: String(row.account),
     displayName: String(row.display_name),
     role: row.role as UserRole,
     passwordHash: String(row.password_hash),
+    isAdmin: Boolean(row.is_admin),
+    ...(row.disabled_at != null ? { disabledAt: Number(row.disabled_at) } : {}),
+    aiEnabled: row.ai_enabled !== false,
+    ...(customDailyLimits ? { customDailyLimits } : {}),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -156,14 +173,16 @@ export class PgStore implements Store {
   }
 
   async init(): Promise<void> {
-    const sql = readFileSync(MIGRATION_001_PATH, 'utf8');
-    await this.pool.query(sql);
-    await this.pool.query(
-      `INSERT INTO schema_migrations (version, applied_at)
-       VALUES ($1, $2)
-       ON CONFLICT (version) DO NOTHING`,
-      ['001_init', Date.now()],
-    );
+    for (const file of MIGRATION_FILES) {
+      const sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
+      await this.pool.query(sql);
+      await this.pool.query(
+        `INSERT INTO schema_migrations (version, applied_at)
+         VALUES ($1, $2)
+         ON CONFLICT (version) DO NOTHING`,
+        [file.replace(/\.sql$/, ''), Date.now()],
+      );
+    }
   }
 
   async close(): Promise<void> {
@@ -182,10 +201,18 @@ export class PgStore implements Store {
   async createUser(input: CreateUserInput): Promise<UserRecord> {
     try {
       const res = await this.pool.query(
-        `INSERT INTO users (id, account, display_name, role, password_hash, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $6)
+        `INSERT INTO users (id, account, display_name, role, password_hash, is_admin, ai_enabled, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $7)
          RETURNING *`,
-        [input.id, input.account, input.displayName, input.role, input.passwordHash, input.now],
+        [
+          input.id,
+          input.account,
+          input.displayName,
+          input.role,
+          input.passwordHash,
+          Boolean(input.isAdmin),
+          input.now,
+        ],
       );
       return mapUser(res.rows[0]);
     } catch (err) {
@@ -683,5 +710,120 @@ export class PgStore implements Store {
       sizeBytes: Number(row.size_bytes),
       createdAt: Number(row.created_at),
     }));
+  }
+
+  async countUsers(): Promise<number> {
+    const res = await this.pool.query('SELECT COUNT(*) AS cnt FROM users');
+    return Number(res.rows[0]?.cnt ?? 0);
+  }
+
+  async listAllUsers(): Promise<AdminUserView[]> {
+    const res = await this.pool.query(
+      `SELECT u.*,
+              (SELECT COUNT(*)
+               FROM child_members cm
+               JOIN children c ON c.id = cm.child_id
+               WHERE cm.user_id = u.id AND c.deleted_at IS NULL) AS child_count
+       FROM users u
+       ORDER BY u.created_at DESC
+       LIMIT 500`,
+    );
+    return res.rows.map((row) => {
+      const u = mapUser(row);
+      return {
+        id: u.id,
+        account: u.account,
+        displayName: u.displayName,
+        role: u.role,
+        isAdmin: u.isAdmin,
+        aiEnabled: u.aiEnabled,
+        ...(u.disabledAt ? { disabledAt: u.disabledAt } : {}),
+        ...(u.customDailyLimits ? { customDailyLimits: u.customDailyLimits } : {}),
+        childCount: Number(row.child_count ?? 0),
+        createdAt: u.createdAt,
+      };
+    });
+  }
+
+  async updateUserAdmin(userId: string, patch: AdminUserPatch): Promise<UserRecord | null> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+
+    if (patch.disabled !== undefined) {
+      values.push(patch.disabled ? patch.now : null);
+      sets.push(`disabled_at = $${values.length}`);
+    }
+    if (patch.aiEnabled !== undefined) {
+      values.push(patch.aiEnabled);
+      sets.push(`ai_enabled = $${values.length}`);
+    }
+    if (patch.isAdmin !== undefined) {
+      values.push(patch.isAdmin);
+      sets.push(`is_admin = $${values.length}`);
+    }
+    if (patch.customDailyLimits !== undefined) {
+      values.push(patch.customDailyLimits ? JSON.stringify(patch.customDailyLimits) : null);
+      sets.push(`custom_daily_limits = $${values.length}::jsonb`);
+    }
+    values.push(patch.now);
+    sets.push(`updated_at = $${values.length}`);
+    values.push(userId);
+
+    const res = await this.pool.query(
+      `UPDATE users SET ${sets.join(', ')} WHERE id = $${values.length} RETURNING *`,
+      values,
+    );
+    return res.rows[0] ? mapUser(res.rows[0]) : null;
+  }
+
+  async getSystemStats(): Promise<SystemStats> {
+    const res = await this.pool.query(
+      `SELECT
+         (SELECT COUNT(*) FROM users) AS users,
+         (SELECT COUNT(*) FROM users WHERE disabled_at IS NOT NULL) AS disabled_users,
+         (SELECT COUNT(*) FROM children WHERE deleted_at IS NULL) AS children,
+         (SELECT COUNT(*) FROM sessions WHERE deleted_at IS NULL) AS sessions,
+         (SELECT COUNT(*) FROM media_assets) AS media_assets`,
+    );
+    const r = res.rows[0] ?? {};
+    const users = Number(r.users ?? 0);
+    const disabledUsers = Number(r.disabled_users ?? 0);
+    return {
+      users,
+      activeUsers: Math.max(0, users - disabledUsers),
+      disabledUsers,
+      children: Number(r.children ?? 0),
+      sessions: Number(r.sessions ?? 0),
+      mediaAssets: Number(r.media_assets ?? 0),
+    };
+  }
+
+  async getAppSettings(): Promise<AppSettingsMap> {
+    const res = await this.pool.query('SELECT key, value FROM app_settings');
+    const map: AppSettingsMap = {};
+    for (const row of res.rows) {
+      const k = String(row.key) as keyof AppSettingsMap;
+      if (k === 'registration' || k === 'announcement' || k === 'release' || k === 'lastBackup') {
+        map[k] = row.value as never;
+      }
+    }
+    return map;
+  }
+
+  async setAppSetting<K extends keyof AppSettingsMap>(
+    key: K,
+    value: NonNullable<AppSettingsMap[K]>,
+    updatedBy: string,
+    now: number,
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO app_settings (key, value, updated_at, updated_by)
+       VALUES ($1, $2::jsonb, $3, $4)
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         updated_at = EXCLUDED.updated_at,
+         updated_by = EXCLUDED.updated_by`,
+      [key, JSON.stringify(value), now, updatedBy],
+    );
   }
 }

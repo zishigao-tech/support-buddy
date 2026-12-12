@@ -37,6 +37,9 @@ test('001_init.sql defines all Stage 3 tables idempotently', () => {
   ]) {
     assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`), `missing table ${table}`);
   }
+  const sql2 = readFileSync(new URL('../migrations/002_admin_controls.sql', import.meta.url), 'utf8');
+  assert.match(sql2, /CREATE TABLE IF NOT EXISTS app_settings\b/);
+  assert.match(sql2, /ADD COLUMN IF NOT EXISTS disabled_at\b/);
 });
 
 test('PgStore maps unique violation 23505 to ACCOUNT_EXISTS and checks SQL params', async () => {
@@ -62,7 +65,7 @@ test('PgStore maps unique violation 23505 to ACCOUNT_EXISTS and checks SQL param
       }),
     (err) => err instanceof StoreError && err.code === 'ACCOUNT_EXISTS',
   );
-  assert.equal(pool.queries[0].values.length, 6);
+  assert.equal(pool.queries[0].values.length, 7);
 });
 
 test('PgStore createChild executes atomic transaction with owner membership', async () => {

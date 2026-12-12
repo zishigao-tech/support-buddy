@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   clearCloudAuth,
   cloudCreateChild,
@@ -12,6 +13,7 @@ import {
   cloudRemoveMember,
   cloudSyncAllBoundChildren,
   cloudSyncChild,
+  getDefaultCloudServerUrl,
   loadCloudAuth,
   loadCloudBindings,
   loadCloudServerUrl,
@@ -298,7 +300,9 @@ export default function CloudTab() {
       <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-extrabold text-slate-800">云服务器地址</h2>
         <p className="mt-1 text-xs text-slate-500">
-          网页版留空即可自动走当前域名（`/api`）；安卓平板 APK 或桌面客户端填写机构服务器地址（如 `https://xixingjiaoyu.cn` 或测试 IP）。
+          {getDefaultCloudServerUrl()
+            ? `当前安装包已内置默认地址（${getDefaultCloudServerUrl()}），普通用户无需填写；如需切换到测试服可在此覆盖。`
+            : '网页版留空即可自动走当前域名（/api）；安卓平板 APK 或桌面客户端填写机构服务器地址（如 https://xixingjiaoyu.cn 或测试 IP）。'}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <input
@@ -485,6 +489,15 @@ export default function CloudTab() {
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {auth.user.isAdmin && (
+                  <Link
+                    to="/admin"
+                    data-testid="open-admin-console"
+                    className="flex h-9 items-center rounded-xl bg-amber-500 px-3.5 text-xs font-extrabold text-white shadow-sm hover:bg-amber-600"
+                  >
+                    👑 超管后台
+                  </Link>
+                )}
                 <button
                   type="button"
                   disabled={busyAction === 'sync-all'}

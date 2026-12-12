@@ -1,8 +1,11 @@
 import type {
+  AdminUserView,
+  AppSettingsMap,
   ChildInviteRecord,
   ChildMemberView,
   ChildRecord,
   ChildSummary,
+  DailyLimitOverrides,
   KidMemory,
   MediaAssetRecord,
   MemberRole,
@@ -10,6 +13,7 @@ import type {
   SyncPullResult,
   SyncPushResult,
   SyncSessionInput,
+  SystemStats,
   UserRecord,
   UserRole,
 } from './types.js';
@@ -67,6 +71,15 @@ export interface CreateUserInput {
   displayName: string;
   role: UserRole;
   passwordHash: string;
+  isAdmin?: boolean;
+  now: number;
+}
+
+export interface AdminUserPatch {
+  disabled?: boolean;
+  aiEnabled?: boolean;
+  customDailyLimits?: DailyLimitOverrides | null;
+  isAdmin?: boolean;
   now: number;
 }
 
@@ -140,4 +153,16 @@ export interface Store {
   createMediaAsset(input: MediaAssetRecord): Promise<MediaAssetRecord>;
   findMediaAssetById(id: string): Promise<MediaAssetRecord | null>;
   listMediaAssets(childId: string): Promise<MediaAssetRecord[]>;
+
+  countUsers(): Promise<number>;
+  listAllUsers(): Promise<AdminUserView[]>;
+  updateUserAdmin(userId: string, patch: AdminUserPatch): Promise<UserRecord | null>;
+  getSystemStats(): Promise<SystemStats>;
+  getAppSettings(): Promise<AppSettingsMap>;
+  setAppSetting<K extends keyof AppSettingsMap>(
+    key: K,
+    value: NonNullable<AppSettingsMap[K]>,
+    updatedBy: string,
+    now: number,
+  ): Promise<void>;
 }
