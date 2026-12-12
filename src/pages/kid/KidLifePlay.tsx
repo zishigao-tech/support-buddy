@@ -25,8 +25,9 @@ import {
   type ChainMode,
   type ChainTarget,
   type ChainStep,
+  type ChainStepRecord,
 } from '@/config/chainTraining';
-import { CHAIN_PROMPT_LABELS, CHAIN_PROMPT_ORDER, composeChainThreeLines, sessionChainStats, suggestChainScore, trendLine } from '@/config/chainRecord';
+import { CHAIN_PROMPT_LABELS, CHAIN_PROMPT_ORDER, composeChainThreeLines, sessionChainStats, suggestChainScore, trendLine, type ChainRun } from '@/config/chainRecord';
 import { addSessionTo, loadBookFrom, nextSessionNo, sessionsOf, todayIso, type ExpressionBook, type ExpressionSession, type ExpressionSubject, type Score } from '@/config/kidExpression';
 import type { DttPromptLevel } from '@/config/dtt';
 import { PLAIN_CHAIN_MODE_LABEL, buildChainPlainCard } from '@/config/parentPlainGuide';
@@ -79,13 +80,14 @@ export default function KidLifePlay() {
   const [phase, setPhase] = useState<Phase>('run');
   const [mode, setMode] = useState<ChainMode>(target?.defaultMode ?? 'backward');
   const [mastered, setMastered] = useState(0);
+  const [selectedOrders, setSelectedOrders] = useState<number[]>(() => target?.steps.map((s) => s.order) ?? []);
+  const [showStepPicker, setShowStepPicker] = useState(false);
+  const [draftOrders, setDraftOrders] = useState<number[]>(() => target?.steps.map((s) => s.order) ?? []);
   const [idx, setIdx] = useState(0);
   /** 当前这一遍的记录，key = 步号 */
   const [records, setRecords] = useState<Record<number, { promptLevel: DttPromptLevel; done: boolean }>>({});
   /** 已完成的遍 */
-  const [runs, setRuns] = useState<
-    { mode: ChainMode; mastered: number; steps: { order: number; promptLevel: DttPromptLevel; done: boolean }[] }[]
-  >([]);
+  const [runs, setRuns] = useState<ChainRun[]>([]);
   const [threeLines, setThreeLines] = useState({ did: '', achieved: '', stuck: '' });
   const [score, setScore] = useState<Score | null>(null);
   /** 保存后弹出的导出单，关闭时才回列表——不然记录进了库却拿不出文件 */
@@ -109,13 +111,47 @@ export default function KidLifePlay() {
 
   const plan = chainPlan(target, { mode, mastered });
   const totalSteps = target.steps.length;
-  const currentStep: ChainStep | undefined = target.steps.find((s) => s.order === idx + 1);
-  const isHelpStep = plan.helpSteps.includes(idx + 1);
-  const isMineStep = plan.targetSteps.includes(idx + 1);
+  const selectedSet = new Set(selectedOrders);
+  const activeSteps = target.steps.filter((s) => selectedSet.has(s.order));
+  const activeCount = activeSteps.length;
+  const isCustomSteps = activeCount < totalSteps;
+  const canEditSteps = phase === 'run' && runs.length === 0 && idx === 0;
+  const currentStep: ChainStep | undefined = activeSteps[idx];
+  const currentOrder = currentStep?.order ?? 0;
+  const isHelpStep = plan.helpSteps.includes(currentOrder);
+  const isMineStep = plan.targetSteps.includes(currentOrder);
   const helpedCount = Object.values(records).filter((r) => r.promptLevel !== 'independent' || !r.done).length;
 
+  const toggleStepPicker = () => {
+    if (!canEditSteps) return;
+    if (showStepPicker) {
+      setShowStepPicker(false);
+    } else {
+      setDraftOrders(selectedOrders);
+      setShowStepPicker(true);
+    }
+  };
+
+  const toggleDraftOrder = (order: number) => {
+    setDraftOrders((prev) => (prev.includes(order) ? prev.filter((o) => o !== order) : [...prev, order]));
+  };
+
+  const applyManualSteps = () => {
+    if (!canEditSteps) return;
+    const picked = target.steps.filter((s) => draftOrders.includes(s.order)).map((s) => s.order);
+    if (picked.length === 0) return;
+    setSelectedOrders(picked);
+    // 手工只勾部分步时自动切到全任务模式，保证勾中的每一步都归孩子练，不会被反向/正向链划成「我代做」
+    if (picked.length < totalSteps) {
+      setMode('total');
+    }
+    setIdx(0);
+    setRecords({});
+    setShowStepPicker(false);
+  };
+
   const advance = () => {
-    if (idx + 1 >= totalSteps) {
+    if (idx + 1 >= activeCount) {
       setPhase('runDone');
       return;
     }
@@ -123,13 +159,19 @@ export default function KidLifePlay() {
   };
 
   const markStep = (promptLevel: DttPromptLevel, done = true) => {
-    setRecords((prev) => ({ ...prev, [idx + 1]: { promptLevel, done } }));
+    setRecords((prev) => ({ ...prev, [currentOrder]: { promptLevel, done } }));
     advance();
   };
 
   /** 这一遍走完：存进 runs，清空当前记录，回第 1 步 */
   const finishRun = () => {
-    const steps = Object.entries(records).map(([order, r]) => ({ order: Number(order), ...r }));
+    const steps: ChainStepRecord[] = target.steps.flatMap((s) => {
+      if (!selectedSet.has(s.order)) {
+        return [{ order: s.order, promptLevel: 'independent', done: false, skipped: true }];
+      }
+      const rec = records[s.order];
+      return rec ? [{ order: s.order, ...rec }] : [];
+    });
     const next = [...runs, { mode, mastered, steps }];
     setRuns(next);
     setRecords({});
@@ -249,13 +291,15 @@ export default function KidLifePlay() {
                         // 每一遍的分工单独算：老师中途可能换过排法
                         const inScope = chainPlan(target, r).targetSteps.includes(s.order);
                         const rec = r.steps.find((x) => x.order === s.order);
-                        const cell = !inScope
-                          ? '我代做'
-                          : !rec
-                            ? '—'
-                            : !rec.done
-                              ? '没做到'
-                              : CHAIN_PROMPT_LABELS[rec.promptLevel].short;
+                        const cell = rec?.skipped
+                          ? '跳过'
+                          : !inScope
+                            ? '我代做'
+                            : !rec
+                              ? '—'
+                              : !rec.done
+                                ? '没做到'
+                                : CHAIN_PROMPT_LABELS[rec.promptLevel].short;
                         return (
                           <td key={i} className="py-1.5 pr-2 text-slate-500">
                             {cell}
@@ -331,9 +375,9 @@ export default function KidLifePlay() {
   // -------------------------------------------------------------------------
   // 练习页 / 一遍结束确认
   // -------------------------------------------------------------------------
-  const progressDots = target.steps.map((s) => {
-    const done = s.order <= idx;
-    const current = s.order === idx + 1;
+  const progressDots = activeSteps.map((s, i) => {
+    const done = i < idx;
+    const current = i === idx;
     const help = plan.helpSteps.includes(s.order);
     const rec = records[s.order];
     const helped = rec && (rec.promptLevel !== 'independent' || !rec.done);
@@ -358,17 +402,115 @@ export default function KidLifePlay() {
               {target.id} {target.name}
             </div>
             <div className="text-[11px] font-bold text-slate-400">
-              {CHAIN_BAND_META[target.band].label} · 共 {totalSteps} 步 · 这是第 {runs.length + 1} 遍
+              {CHAIN_BAND_META[target.band].label} ·{' '}
+              {isCustomSteps ? `已自选 ${activeCount}/${totalSteps} 步` : `共 ${totalSteps} 步`} · 这是第 {runs.length + 1} 遍
             </div>
           </div>
+          {canEditSteps && (
+            <button
+              type="button"
+              onClick={toggleStepPicker}
+              data-testid="life-step-picker-toggle"
+              className={`h-12 shrink-0 rounded-xl border px-3 text-xs font-extrabold transition ${
+                showStepPicker
+                  ? 'border-transparent bg-sky-500 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              📋 自选步骤
+            </button>
+          )}
           <span className="shrink-0 rounded-full bg-sky-100 px-3 py-1.5 text-xs font-extrabold text-sky-700">
             {CHAIN_MODE_META[mode].label}
           </span>
         </div>
 
+        {showStepPicker && canEditSteps && (
+          <div
+            className="space-y-3 rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm"
+            data-testid="life-step-picker-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-slate-700">
+                勾选本节要练的步骤（已选 {draftOrders.length} / {totalSteps} 步，未选步骤自动记为跳过）
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraftOrders(target.steps.map((s) => s.order))}
+                  className="h-12 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftOrders([])}
+                  className="h-12 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+              {target.steps.map((s) => {
+                const checked = draftOrders.includes(s.order);
+                return (
+                  <button
+                    key={s.order}
+                    type="button"
+                    onClick={() => toggleDraftOrder(s.order)}
+                    data-testid={`life-step-pick-${s.order}`}
+                    className={`flex min-h-12 w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                      checked
+                        ? 'border-sky-400 bg-sky-50/40 shadow-sm ring-1 ring-sky-200'
+                        : 'border-slate-200/80 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-xs font-black ${
+                        checked ? 'bg-sky-500 text-white' : 'border border-slate-300 bg-white text-transparent'
+                      }`}
+                      aria-hidden
+                    >
+                      ✓
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm leading-snug text-slate-800">
+                      <span className="mr-1.5 font-extrabold text-slate-400">第 {s.order} 步</span>
+                      <span className="font-bold">{s.name}</span>
+                      <span className="ml-1.5 text-xs text-slate-500">「{s.sd}」</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowStepPicker(false)}
+                className="h-12 rounded-xl border border-slate-200 bg-white px-4 text-sm font-bold text-slate-600 hover:bg-slate-100"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={draftOrders.length === 0}
+                onClick={applyManualSteps}
+                data-testid="life-step-picker-apply"
+                className="h-12 rounded-xl bg-sky-500 px-5 text-sm font-extrabold text-white shadow-sm transition hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                用这 {draftOrders.length} 步开始练
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 这一遍怎么分工，用一句话说清 */}
         <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-r from-sky-50 to-cyan-50/70 px-4 py-3 text-[13px] font-bold text-sky-900 shadow-sm">
-          <div>{plan.line}</div>
+          <div>
+            {isCustomSteps
+              ? `已自选 ${activeCount} / ${totalSteps} 步（未选的 ${totalSteps - activeCount} 步记为跳过，不拉低独立率）`
+              : plan.line}
+          </div>
           {by === '家长' && (
             <div className="mt-1 text-xs font-medium text-sky-800/85">
               方法说明：{PLAIN_CHAIN_MODE_LABEL[mode]}
@@ -457,7 +599,7 @@ export default function KidLifePlay() {
         ) : (
           <div className="rounded-[30px] border-2 border-sky-100 bg-white p-6 shadow-[0_10px_28px_-12px_rgba(14,165,233,0.18)]">
             <div className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-extrabold text-slate-500">
-              第 {idx + 1} 步 / 共 {totalSteps} 步
+              第 {idx + 1} 步 / 共 {activeCount} 步{isCustomSteps ? `（原第 ${currentOrder} 步）` : ''}
             </div>
             <div className="mt-2 text-2xl font-black tracking-tight text-slate-800">{currentStep?.name}</div>
 

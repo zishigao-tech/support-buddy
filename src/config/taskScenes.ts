@@ -509,6 +509,21 @@ export function pickSceneTasks<T extends { id: string; scenes?: SettingId[] }>(
   };
 }
 
+/** 家长/老师手工从题库勾选题后，按题库原顺序组装 ScenePick（保持由易到难与场景统计口径一致） */
+export function buildManualScenePick<T extends { id: string; scenes?: SettingId[] }>(
+  allTasks: T[],
+  selectedIds: ReadonlyArray<string>,
+  scene: SettingId | 'all',
+): ScenePick<T> {
+  const wanted = new Set(selectedIds);
+  const chosen = allTasks.filter((t) => wanted.has(t.id));
+  if (scene === 'all') {
+    return { tasks: chosen, inScene: chosen.length, borrowed: 0 };
+  }
+  const inScene = chosen.filter((t) => taskFitsScene(t.id, scene, t.scenes)).length;
+  return { tasks: chosen, inScene, borrowed: chosen.length - inScene };
+}
+
 /** 一节课里题目的场景分布，给记录和导出用，如「桌面 3 / 居家 1」 */
 export function sceneMixLine(tasks: ExpressionTask[]): string {
   const counts = new Map<SettingId, number>();

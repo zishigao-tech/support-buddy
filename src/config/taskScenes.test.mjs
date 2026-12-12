@@ -139,4 +139,20 @@ assert.equal(scenes.sceneMixLine(pickFloor.tasks), '桌面 2 / 地面 4 / 居家
 assert.equal(scenes.sceneMixLine([]), '', '没有题时给空串，调用方自己决定要不要显示');
 assert.match(scenes.sceneMixLine(all.find((t) => t.id === 'C7').tasks.slice(0, 4)), /桌面|地面|居家/);
 
+// ---- 手工自选题库 ----
+{
+  const manualAll = scenes.buildManualScenePick(c7.tasks, ['C7-t5', 'C7-t1', 'C7-t3', 'missing-id'], 'all');
+  assert.deepEqual(
+    manualAll.tasks.map((t) => t.id),
+    ['C7-t1', 'C7-t3', 'C7-t5'],
+    '手工勾选应按题库原顺序返回，并自动忽略已删除的无效 ID',
+  );
+  assert.equal(manualAll.inScene, 3);
+  assert.equal(manualAll.borrowed, 0);
+
+  const manualFloor = scenes.buildManualScenePick(g5.tasks, g5.tasks.slice(0, 4).map((t) => t.id), 'floor');
+  assert.equal(manualFloor.tasks.length, 4);
+  assert.equal(manualFloor.inScene + manualFloor.borrowed, 4);
+}
+
 console.log('taskScenes.test.mjs: ok');

@@ -1,8 +1,11 @@
 package app.kidbuddy.desktop
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +38,18 @@ class MainActivity : TauriActivity() {
     return if (base.lowercase().endsWith(".png")) base else "$base.png"
   }
 
+  private fun querySendImageActivities(intent: Intent): List<ResolveInfo> {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      packageManager.queryIntentActivities(
+        intent,
+        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+      )
+    } else {
+      @Suppress("DEPRECATION")
+      packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }
+  }
+
   inner class AndroidImageBridge {
     @JavascriptInterface
     fun sharePng(base64Png: String, fileName: String, title: String): Boolean {
@@ -48,16 +63,44 @@ class MainActivity : TauriActivity() {
           "${packageName}.fileprovider",
           outFile,
         )
+        // 用 image/*（而非仅 image/png）并用 ClipData.newUri，兼容联想 ZUI 等系统分享与微信 ShareImgUI
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
-          type = "image/png"
+          type = "image/*"
           putExtra(Intent.EXTRA_STREAM, uri)
-          clipData = ClipData.newRawUri(safeName, uri)
+          clipData = ClipData.newUri(contentResolver, safeName, uri)
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(sendIntent, title.ifBlank { "分享长图" }).apply {
-          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val targets = querySendImageActivities(sendIntent)
+        for (ri in targets) {
+          try {
+            grantUriPermission(ri.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          } catch (_e: Exception) {
+            // ignore individual grant errors
+          }
         }
+        val wechatTargets = targets.filter { it.activityInfo.packageName == "com.tencent.mm" }
+        val wechatFriend =
+          wechatTargets.firstOrNull { it.activityInfo.name.contains("ShareImgUI") }
+            ?: wechatTargets.firstOrNull { !it.activityInfo.name.contains("TimeLine", ignoreCase = true) }
+            ?: wechatTargets.firstOrNull()
+
         runOnUiThread {
+          if (wechatFriend != null) {
+            try {
+              val direct = Intent(sendIntent).apply {
+                component = ComponentName(wechatFriend.activityInfo.packageName, wechatFriend.activityInfo.name)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              }
+              grantUriPermission("com.tencent.mm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              startActivity(direct)
+              return@runOnUiThread
+            } catch (_e: Exception) {
+              // 微信直达失败时回退系统分享面板
+            }
+          }
+          val chooser = Intent.createChooser(sendIntent, title.ifBlank { "分享长图" }).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
           startActivity(chooser)
         }
         true

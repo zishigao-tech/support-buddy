@@ -214,7 +214,7 @@ export function DeliveryCardPanel({
                   onClick={() => void handleShare()}
                   className={`flex h-12 flex-[1.4] items-center justify-center rounded-2xl ${accentClass} px-4 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95`}
                 >
-                  📤 分享到微信 / 存相册
+                  {nativeAndroid ? '💬 发送给微信' : '📤 分享到微信 / 存相册'}
                 </button>
                 <button
                   type="button"
@@ -223,7 +223,7 @@ export function DeliveryCardPanel({
                   disabled={saving}
                   className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-slate-800 px-4 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50"
                 >
-                  {saving ? '保存中…' : '⬇️ 保存 PNG 长图'}
+                  {saving ? '保存中…' : nativeAndroid ? '⬇️ 保存到相册' : '⬇️ 保存 PNG 长图'}
                 </button>
               </>
             ) : (

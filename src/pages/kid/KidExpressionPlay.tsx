@@ -16,7 +16,7 @@ import {
   type MaterialSlot,
   type SettingId,
 } from '@/config/expressionTargets';
-import { pickSceneTasks, sceneMixLine, type ScenePick } from '@/config/taskScenes';
+import { buildManualScenePick, pickSceneTasks, sceneMixLine, taskFitsScene, type ScenePick } from '@/config/taskScenes';
 import {
   buildInterestTasksPrompt,
   parseGeneratedTasksResponse,
@@ -321,6 +321,7 @@ function DttSession({
   );
   // 默认收起教具与备课细节，让平板首屏直接展示指令和判定按钮
   const [showMaterials, setShowMaterials] = useState(false);
+  const [showTaskPicker, setShowTaskPicker] = useState(false);
   const [showCustomTasks, setShowCustomTasks] = useState(false);
   const [showGuideTips, setShowGuideTips] = useState(false);
   const [mobilePane, setMobilePane] = useState<'bench' | 'chat'>('bench');
@@ -355,6 +356,12 @@ function DttSession({
   );
   const drawnTasks = pick.tasks;
   const drawnIds = useMemo(() => drawnTasks.map((t) => t.id), [drawnTasks]);
+  const [draftTaskIds, setDraftTaskIds] = useState<string[]>(() => pick.tasks.map((t) => t.id));
+  const customIdSet = useMemo(() => new Set(customList.map((t) => t.id)), [customList]);
+  const validDraftIds = useMemo(() => {
+    const existing = new Set(allTasks.map((t) => t.id));
+    return draftTaskIds.filter((id) => existing.has(id));
+  }, [allTasks, draftTaskIds]);
   const activeMaterials = useMemo(
     () => usedMaterialsForRounds(target, drawnTasks.map((t) => ({ taskId: t.id }))),
     [target, drawnTasks],
@@ -532,7 +539,30 @@ function DttSession({
       ...readRotation(scope, student, target.id),
       ...drawnIds,
     ]);
+    setShowTaskPicker(false);
     applyNewPick(nextPick, '换一批题，我们重新开始。');
+  };
+
+  const toggleTaskPicker = () => {
+    if (hasProgress) return;
+    if (showTaskPicker) {
+      setShowTaskPicker(false);
+    } else {
+      setDraftTaskIds(drawnIds);
+      setShowTaskPicker(true);
+    }
+  };
+
+  const toggleDraftTask = (taskId: string) => {
+    setDraftTaskIds((prev) => (prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]));
+  };
+
+  const applyManualPick = () => {
+    if (roundsRef.current.some((r) => r.achievement !== null || r.skipped)) return;
+    const nextPick = buildManualScenePick(allTasks, validDraftIds, liveScene);
+    if (nextPick.tasks.length === 0) return;
+    setShowTaskPicker(false);
+    applyNewPick(nextPick, `已自选 ${nextPick.tasks.length} 道题，我们开始吧。`);
   };
 
   const toggleCustomScene = (s: SettingId) => {
@@ -1353,9 +1383,23 @@ function DttSession({
                   className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600"
                   title={`本节题目分布：${sceneMixLine(drawnTasks) || '—'}（按每道题可用的场景计，一题可能算两个场景）`}
                 >
-                  本节抽到 {drawnIds.length} 道 / 题库共 {allTasks.length} 道
+                  本节已选 {drawnIds.length} 道 / 题库共 {allTasks.length} 道
                   {customList.length > 0 && `（含自建 ${customList.length}）`}
                 </span>
+                <button
+                  type="button"
+                  disabled={hasProgress}
+                  onClick={toggleTaskPicker}
+                  data-testid="task-picker-toggle"
+                  title={hasProgress ? '本节已开始判定，如需改题请点左上角重进' : '从完整题库里自己勾选这节课要练的题'}
+                  className={`h-12 rounded-xl border px-3.5 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    showTaskPicker
+                      ? `${module.accent.solid} border-transparent text-white`
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  📋 自选题库
+                </button>
                 <button
                   type="button"
                   disabled={hasProgress}
@@ -1427,6 +1471,98 @@ function DttSession({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {showTaskPicker && !hasProgress && (
+              <div
+                className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/90 p-3.5"
+                data-testid="task-picker-panel"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-slate-700">
+                    从题库自选本节题目（已选 {validDraftIds.length} / {allTasks.length} 题，按勾选顺序由易到难开练）
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDraftTaskIds(allTasks.map((t) => t.id))}
+                      className="h-12 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraftTaskIds([])}
+                      className="h-12 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-100"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                  {allTasks.map((t, i) => {
+                    const checked = validDraftIds.includes(t.id);
+                    const isCustom = customIdSet.has(t.id);
+                    const outOfScene = liveScene !== 'all' && !taskFitsScene(t.id, liveScene, t.scenes);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => toggleDraftTask(t.id)}
+                        data-testid={`task-pick-${t.id}`}
+                        className={`flex min-h-12 w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                          checked
+                            ? 'border-slate-400 bg-white shadow-sm ring-1 ring-slate-200'
+                            : 'border-slate-200/80 bg-white/70 hover:bg-white'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-xs font-black ${
+                            checked ? `${module.accent.solid} text-white` : 'border border-slate-300 bg-white text-transparent'
+                          }`}
+                          aria-hidden
+                        >
+                          ✓
+                        </span>
+                        <span className="min-w-0 flex-1 text-sm leading-snug text-slate-800">
+                          <span className="mr-1.5 font-extrabold text-slate-400">#{i + 1}</span>
+                          {fillSlots(t.ask, target.materials, picks)}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1">
+                          {isCustom && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                              自建
+                            </span>
+                          )}
+                          {outOfScene && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
+                              其他场景
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowTaskPicker(false)}
+                    className="h-12 rounded-xl border border-slate-200 bg-white px-4 text-sm font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={validDraftIds.length === 0}
+                    onClick={applyManualPick}
+                    data-testid="task-picker-apply"
+                    className={`h-12 rounded-xl px-5 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-40 ${module.accent.solid}`}
+                  >
+                    用这 {validDraftIds.length} 题开始练
+                  </button>
+                </div>
               </div>
             )}
 
