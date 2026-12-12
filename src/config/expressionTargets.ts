@@ -143,6 +143,26 @@ export function materialLine(materials: MaterialSlot[], picks: Record<string, st
   return materials.map((slot) => `${slot.label}：${chosen[slot.key]}`).join('；');
 }
 
+/** 从目标教具槽位中筛出本次试次实际引用到的槽位（无试次时保留全部，兼容旧记录） */
+export function usedMaterialsForRounds(
+  target: Pick<ExpressionTarget, 'materials' | 'tasks'>,
+  rounds: ReadonlyArray<{ taskId: string; skipped?: boolean }>,
+): MaterialSlot[] {
+  const active = rounds.filter((r) => !r.skipped);
+  if (active.length === 0) return target.materials;
+  const baseIds = new Set(active.map((r) => r.taskId.replace(/#\d+$/, '')));
+  const usedKeys = new Set<string>();
+  for (const task of target.tasks) {
+    if (!baseIds.has(task.id)) continue;
+    for (const k of placeholderKeys(task.ask)) usedKeys.add(k);
+    for (const k of placeholderKeys(task.hint)) usedKeys.add(k);
+    for (const c of task.checks) {
+      for (const k of placeholderKeys(c)) usedKeys.add(k);
+    }
+  }
+  return target.materials.filter((slot) => usedKeys.has(slot.key));
+}
+
 /** 一节课默认抽几道题：每个目标有 12 道，全练一遍会拖太长 */
 export const SESSION_TASK_COUNT = 4;
 

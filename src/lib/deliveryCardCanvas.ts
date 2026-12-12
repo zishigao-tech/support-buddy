@@ -223,7 +223,44 @@ function layoutAndDraw(ctx: CanvasRenderingContext2D, data: DeliveryCardData, dr
     if (data.visual.kind === 'dtt') {
       const v = data.visual;
       const titleText = `试次表现拆解（共 ${v.total} 试次${v.skipped > 0 ? ` · 跳过 ${v.skipped} 题不计分` : ''}）`;
-      const cardH = 264;
+      const barX = OUTER_PAD + cardPad;
+      const barW = innerW;
+      const trialAskFont = `600 20px ${FONT_SANS}`;
+      const trialPillFont = `800 17px ${FONT_SANS}`;
+      const trialPalette: Record<string, { bg: string; border: string; text: string }> = {
+        independent: { bg: '#ECFDF5', border: '#A7F3D0', text: '#047857' },
+        verbal: { bg: '#FFFBEB', border: '#FDE68A', text: '#B45309' },
+        model: { bg: '#FFF7ED', border: '#FED7AA', text: '#C2410C' },
+        physical: { bg: '#FEF2F2', border: '#FECACA', text: '#B91C1C' },
+        failed: { bg: '#FFF1F2', border: '#FDA4AF', text: '#BE123C' },
+        skipped: { bg: '#F1F5F9', border: '#CBD5E1', text: '#64748B' },
+        pending: { bg: '#F8FAFC', border: '#CBD5E1', text: '#64748B' },
+      };
+
+      const trialLayouts = v.trials.map((t, idx) => {
+        const pillWidths = t.results.map((r) =>
+          measureAndDrawPill(ctx, 0, 0, r.label, {
+            font: trialPillFont,
+            bg: '#FFFFFF',
+            color: '#0F172A',
+            padX: 12,
+            height: 30,
+            draw: false,
+          }),
+        );
+        const pillsW = pillWidths.reduce((s, w) => s + w, 0) + Math.max(0, pillWidths.length - 1) * 6;
+        const textW = Math.max(260, innerW - 32 - pillsW - 16);
+        const askLines = wrapTextLines(ctx, `${idx + 1}. ${t.ask}`, textW, trialAskFont);
+        const rowH = Math.max(48, 22 + askLines.length * 29);
+        return { trial: t, pillWidths, pillsW, askLines, rowH };
+      });
+
+      const trialsSectionH =
+        trialLayouts.length > 0
+          ? 52 + trialLayouts.reduce((s, row) => s + row.rowH + 10, 0) + 10
+          : 0;
+      const cardH = 264 + trialsSectionH;
+
       if (draw) {
         fillRoundRect(ctx, OUTER_PAD, y, CONTENT_W, cardH, 28, '#FFFFFF', '#E2E8F0', 1.5);
         ctx.font = secFont;
@@ -232,9 +269,7 @@ function layoutAndDraw(ctx: CanvasRenderingContext2D, data: DeliveryCardData, dr
         ctx.fillText(titleText, OUTER_PAD + cardPad, y + 30);
 
         // 堆叠进度条
-        const barX = OUTER_PAD + cardPad;
         const barY = y + 78;
-        const barW = innerW;
         const barH = 26;
         fillRoundRect(ctx, barX, barY, barW, barH, 13, '#F1F5F9');
 
@@ -289,6 +324,41 @@ function layoutAndDraw(ctx: CanvasRenderingContext2D, data: DeliveryCardData, dr
           barX,
           y + 224,
         );
+
+        if (trialLayouts.length > 0) {
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(barX, y + 262);
+          ctx.lineTo(barX + innerW, y + 262);
+          ctx.stroke();
+
+          ctx.font = `800 21px ${FONT_SANS}`;
+          ctx.fillStyle = '#334155';
+          ctx.textBaseline = 'top';
+          ctx.fillText(`📝 本次练习题目（共 ${trialLayouts.length} 题）`, barX, y + 278);
+
+          let ty = y + 316;
+          for (const row of trialLayouts) {
+            fillRoundRect(ctx, barX, ty, innerW, row.rowH, 14, '#F8FAFC', '#E2E8F0', 1);
+            drawWrappedText(ctx, row.askLines, barX + 16, ty + 11, 29, trialAskFont, '#1E293B', true);
+            let px = barX + innerW - 14 - row.pillsW;
+            row.trial.results.forEach((res, rIdx) => {
+              const st = trialPalette[res.status] ?? trialPalette.pending;
+              measureAndDrawPill(ctx, px, ty + 9, res.label, {
+                font: trialPillFont,
+                bg: st.bg,
+                color: st.text,
+                border: st.border,
+                padX: 12,
+                height: 30,
+                draw: true,
+              });
+              px += row.pillWidths[rIdx] + 6;
+            });
+            ty += row.rowH + 10;
+          }
+        }
       }
       y += cardH + 24;
     } else {
@@ -529,8 +599,78 @@ export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+interface KidBuddyAndroidBridge {
+  sharePng?: (base64Png: string, fileName: string, title: string) => boolean;
+  savePngToGallery?: (base64Png: string, fileName: string) => boolean;
+}
+
+function androidBridge(): KidBuddyAndroidBridge | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as { KidBuddyAndroid?: KidBuddyAndroidBridge }).KidBuddyAndroid ?? null;
+}
+
+function canvasToPngBase64(canvas: HTMLCanvasElement): string {
+  const dataUrl = canvas.toDataURL('image/png');
+  const comma = dataUrl.indexOf(',');
+  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+}
+
+export function hasAndroidNativeImageBridge(): boolean {
+  const bridge = androidBridge();
+  return Boolean(bridge && (typeof bridge.sharePng === 'function' || typeof bridge.savePngToGallery === 'function'));
+}
+
+export function isMobileOrTablet(): boolean {
+  if (hasAndroidNativeImageBridge()) return true;
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|HarmonyOS|OpenHarmony|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua)) return true;
+  return navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua);
+}
+
+export function canSharePngFile(): boolean {
+  if (typeof androidBridge()?.sharePng === 'function') return true;
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof File === 'undefined') {
+      return false;
+    }
+    if (typeof navigator.canShare !== 'function') return false;
+    const probe = new File([new Uint8Array(1)], 'card.png', { type: 'image/png' });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareCanvasPng(
+  canvas: HTMLCanvasElement,
+  fileName: string,
+  title: string,
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  const bridge = androidBridge();
+  if (typeof bridge?.sharePng === 'function') {
+    try {
+      return bridge.sharePng(canvasToPngBase64(canvas), fileName, title) ? 'shared' : 'unsupported';
+    } catch {
+      return 'unsupported';
+    }
+  }
+  try {
+    if (!canSharePngFile()) return 'unsupported';
+    const blob = await canvasToPngBlob(canvas);
+    const file = new File([blob], fileName, { type: 'image/png' });
+    await navigator.share({ files: [file], title });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return 'cancelled';
+    return 'unsupported';
+  }
+}
+
 export async function copyCanvasImageToClipboard(canvas: HTMLCanvasElement): Promise<boolean> {
   try {
+    // 移动端/平板端（安卓/鸿蒙/iOS）的微信输入框不支持粘贴剪贴板 PNG，且浏览器常静默 resolve 误报成功
+    if (isMobileOrTablet()) return false;
     if (typeof ClipboardItem === 'undefined' || !navigator?.clipboard?.write) {
       return false;
     }
@@ -543,11 +683,21 @@ export async function copyCanvasImageToClipboard(canvas: HTMLCanvasElement): Pro
 }
 
 export async function downloadCanvasPng(canvas: HTMLCanvasElement, fileName: string): Promise<void> {
+  const bridge = androidBridge();
+  if (typeof bridge?.savePngToGallery === 'function') {
+    const ok = bridge.savePngToGallery(canvasToPngBase64(canvas), fileName);
+    if (!ok) throw new Error('保存到系统相册失败');
+    return;
+  }
   const blob = await canvasToPngBlob(canvas);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  // 延迟释放 ObjectURL：移动端/Safari 同步 revoke 会中断尚未开始的下载
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

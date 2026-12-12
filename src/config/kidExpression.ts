@@ -8,7 +8,7 @@
  *
  * 零外部运行时依赖（仅 localStorage），便于 node 直接 transpile 单测。
  */
-import { getExpressionTarget, isSettingId, materialLine, settingMeta, type ExpressionTarget, type SettingId } from './expressionTargets';
+import { getExpressionTarget, isSettingId, materialLine, settingMeta, usedMaterialsForRounds, type ExpressionTarget, type SettingId } from './expressionTargets';
 import { computeDttStats, type DttOutcome, type DttPromptLevel } from './dtt';
 import { chainSectionFor, chainTargetName, normalizeRunsFor, type ChainRun } from './chainRecord';
 import { formatStandardSummary } from './devStandards';
@@ -480,8 +480,11 @@ export function buildSessionMarkdown(session: ExpressionSession): string {
     lines.push('');
   }
   if (target) {
-    lines.push(`**本次教具**：${materialLine(target.materials, session.materials ?? {})}`);
-    lines.push('');
+    const used = usedMaterialsForRounds(target, session.rounds);
+    if (used.length > 0) {
+      lines.push(`**本次教具**：${materialLine(used, session.materials ?? {})}`);
+      lines.push('');
+    }
   }
   // 场景写进正文不进 meta：隔壁的 rebuild_index.py 只认固定几个 key，
   // 多一个未知 key 会走到它的兜底分支，宁可保守一点，正文里人也能看见。

@@ -8,9 +8,13 @@ import {
 } from '@/config/deliveryCard';
 import type { ExpressionSession } from '@/config/kidExpression';
 import {
+  canSharePngFile,
   copyCanvasImageToClipboard,
   downloadCanvasPng,
+  hasAndroidNativeImageBridge,
+  isMobileOrTablet,
   renderDeliveryCardCanvas,
+  shareCanvasPng,
 } from '@/lib/deliveryCardCanvas';
 
 export function DeliveryCardPanel({
@@ -37,7 +41,11 @@ export function DeliveryCardPanel({
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'unsupported'>('idle');
   const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mobile = useMemo(() => isMobileOrTablet(), []);
+  const nativeAndroid = useMemo(() => hasAndroidNativeImageBridge(), []);
+  const shareSupported = useMemo(() => canSharePngFile(), []);
 
   const cardData = useMemo(
     () =>
@@ -56,6 +64,7 @@ export function DeliveryCardPanel({
     canvasRef.current = canvas;
     setPreviewUrl(canvas.toDataURL('image/png'));
     setCopyState('idle');
+    setSavedNotice('');
   }, [cardData]);
 
   const handleSignatureChange = (value: string) => {
@@ -64,8 +73,22 @@ export function DeliveryCardPanel({
     if (value.trim() && !showSignature) setShowSignature(true);
   };
 
+  const handleShare = async () => {
+    if (!canvasRef.current) return;
+    setSavedNotice('');
+    const result = await shareCanvasPng(
+      canvasRef.current,
+      deliveryImageFileName(session),
+      `${session.student} · 课后交付单`,
+    );
+    if (result === 'unsupported') {
+      setSavedNotice('当前浏览器无法直接调起微信分享，请长按上方图片「保存图片」或点右侧「保存 PNG 长图」。');
+    }
+  };
+
   const handleCopy = async () => {
     if (!canvasRef.current) return;
+    setSavedNotice('');
     const ok = await copyCanvasImageToClipboard(canvasRef.current);
     if (ok) {
       setCopyState('copied');
@@ -80,6 +103,19 @@ export function DeliveryCardPanel({
     setSaving(true);
     try {
       await downloadCanvasPng(canvasRef.current, deliveryImageFileName(session));
+      setSavedNotice(
+        nativeAndroid
+          ? '已保存到系统相册（Pictures/SupportBuddy），打开微信相册即可发送 ✓'
+          : mobile
+            ? '已开始下载 PNG；如微信相册未即时显示，可直接长按上方长图点「保存图片」。'
+            : '已下载 PNG 长图。',
+      );
+    } catch {
+      setSavedNotice(
+        nativeAndroid
+          ? '保存相册失败，请点左侧「分享到微信 / 存相册」。'
+          : '自动下载受限，请直接长按上方长图点「保存图片」。',
+      );
     } finally {
       setSaving(false);
     }
@@ -150,30 +186,78 @@ export function DeliveryCardPanel({
           )}
         </div>
 
+        {mobile && !nativeAndroid && (
+          <p className="mt-2 rounded-xl bg-slate-100 px-3 py-1.5 text-center text-xs font-semibold text-slate-600">
+            📱 平板/手机也可直接长按上方长图，选择「保存图片」或转发微信
+          </p>
+        )}
+
         {copyState === 'unsupported' && (
           <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-            当前环境不支持直接复制图片到剪贴板，请点右侧「保存 PNG 长图」后发送微信。
+            当前环境不支持直接复制图片到剪贴板，请长按上方图片保存或点「保存 PNG 长图」后发送微信。
+          </p>
+        )}
+
+        {savedNotice && (
+          <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+            {savedNotice}
           </p>
         )}
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="delivery-copy-image"
-            onClick={() => void handleCopy()}
-            className={`flex h-12 flex-[1.4] items-center justify-center rounded-2xl ${accentClass} px-4 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95`}
-          >
-            {copyState === 'copied' ? '已复制长图 ✓（去微信粘贴）' : '📋 复制长图（粘贴发微信）'}
-          </button>
-          <button
-            type="button"
-            data-testid="delivery-download-image"
-            onClick={() => void handleDownload()}
-            disabled={saving}
-            className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-slate-800 px-4 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50"
-          >
-            {saving ? '保存中…' : '⬇️ 保存 PNG 长图'}
-          </button>
+          {mobile ? (
+            shareSupported ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="delivery-share-image"
+                  onClick={() => void handleShare()}
+                  className={`flex h-12 flex-[1.4] items-center justify-center rounded-2xl ${accentClass} px-4 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95`}
+                >
+                  📤 分享到微信 / 存相册
+                </button>
+                <button
+                  type="button"
+                  data-testid="delivery-download-image"
+                  onClick={() => void handleDownload()}
+                  disabled={saving}
+                  className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-slate-800 px-4 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50"
+                >
+                  {saving ? '保存中…' : '⬇️ 保存 PNG 长图'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                data-testid="delivery-download-image"
+                onClick={() => void handleDownload()}
+                disabled={saving}
+                className={`flex h-12 flex-1 items-center justify-center rounded-2xl ${accentClass} px-4 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50`}
+              >
+                {saving ? '保存中…' : '⬇️ 保存 PNG 长图'}
+              </button>
+            )
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="delivery-copy-image"
+                onClick={() => void handleCopy()}
+                className={`flex h-12 flex-[1.4] items-center justify-center rounded-2xl ${accentClass} px-4 text-sm font-extrabold text-white shadow-sm transition hover:opacity-95`}
+              >
+                {copyState === 'copied' ? '已复制长图 ✓（去微信粘贴）' : '📋 复制长图（粘贴发微信）'}
+              </button>
+              <button
+                type="button"
+                data-testid="delivery-download-image"
+                onClick={() => void handleDownload()}
+                disabled={saving}
+                className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-slate-800 px-4 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50"
+              >
+                {saving ? '保存中…' : '⬇️ 保存 PNG 长图'}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -20,6 +20,7 @@ import {
   getExpressionTarget,
   materialLine,
   settingMeta,
+  usedMaterialsForRounds,
   type ExpressionTarget,
 } from './expressionTargets';
 import { getCognitionTarget } from './cognitionTargets';
@@ -49,6 +50,20 @@ export interface DeliveryHistoryDot {
   by: ExpressionSubject;
 }
 
+export type DeliveryDttTrialStatus =
+  | 'independent'
+  | 'verbal'
+  | 'model'
+  | 'physical'
+  | 'failed'
+  | 'skipped'
+  | 'pending';
+
+export interface DeliveryDttTrial {
+  ask: string;
+  results: Array<{ status: DeliveryDttTrialStatus; label: string }>;
+}
+
 export type DeliveryVisual =
   | {
       kind: 'dtt';
@@ -61,6 +76,7 @@ export type DeliveryVisual =
       failed: number;
       maxStreak: number;
       independentRate: number;
+      trials: DeliveryDttTrial[];
     }
   | {
       kind: 'chain';
@@ -190,11 +206,46 @@ function mergeHistory(session: ExpressionSession, history?: ExpressionSession[])
   );
 }
 
+function roundTrialResult(round: ExpressionSession['rounds'][number]): {
+  status: DeliveryDttTrialStatus;
+  label: string;
+} {
+  if (round.skipped) return { status: 'skipped', label: '跳过' };
+  if (round.outcome === 'correct') {
+    if (round.promptLevel === 'independent') return { status: 'independent', label: '独立' };
+    if (round.promptLevel === 'verbal') return { status: 'verbal', label: '口头' };
+    if (round.promptLevel === 'model') return { status: 'model', label: '示范' };
+    if (round.promptLevel === 'physical') return { status: 'physical', label: '手把手' };
+    return { status: 'verbal', label: '提示' };
+  }
+  if (round.outcome === 'incorrect' || round.outcome === 'no_response') {
+    return { status: 'failed', label: '错/未答' };
+  }
+  if (round.achievement === 'independent') return { status: 'independent', label: '独立' };
+  if (round.achievement === 'prompted') return { status: 'verbal', label: '口头' };
+  if (round.achievement === 'failed') return { status: 'failed', label: '错/未答' };
+  return { status: 'pending', label: '未判' };
+}
+
+function buildDttTrials(rounds: ExpressionSession['rounds']): DeliveryDttTrial[] {
+  const map = new Map<string, DeliveryDttTrial>();
+  for (const r of rounds) {
+    const ask = r.ask.trim();
+    if (!ask) continue;
+    const res = roundTrialResult(r);
+    const existing = map.get(ask);
+    if (existing) existing.results.push(res);
+    else map.set(ask, { ask, results: [res] });
+  }
+  return [...map.values()];
+}
+
 function buildDttVisual(session: ExpressionSession): Extract<DeliveryVisual, { kind: 'dtt' }> {
   const countedRounds = session.rounds.filter((r) => !r.skipped);
   const skipped = session.rounds.length - countedRounds.length;
   const judged = scoredRounds(session.rounds);
   const hasDtt = countedRounds.some((r) => Boolean(r.outcome));
+  const trials = buildDttTrials(session.rounds);
 
   if (hasDtt) {
     const stats = computeDttStats(
@@ -211,6 +262,7 @@ function buildDttVisual(session: ExpressionSession): Extract<DeliveryVisual, { k
       failed: stats.incorrect + stats.noResponse,
       maxStreak: stats.maxIndependentStreak,
       independentRate: stats.independentRate,
+      trials,
     };
   }
 
@@ -244,6 +296,7 @@ function buildDttVisual(session: ExpressionSession): Extract<DeliveryVisual, { k
     failed,
     maxStreak,
     independentRate: total === 0 ? 0 : independent / total,
+    trials,
   };
 }
 
@@ -380,8 +433,11 @@ export function buildDeliveryCardData(
         ? Math.round((visual.independentSteps / visual.totalSteps) * 100)
         : null;
 
+  const usedMaterials = dttTarget ? usedMaterialsForRounds(dttTarget, session.rounds) : [];
   const materialsLine = dttTarget
-    ? materialLine(dttTarget.materials, session.materials ?? {})
+    ? usedMaterials.length > 0
+      ? materialLine(usedMaterials, session.materials ?? {})
+      : null
     : chainTarget
       ? needsLine(chainTarget)
       : null;

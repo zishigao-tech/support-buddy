@@ -184,7 +184,54 @@ const dttSession = (over = {}) => ({
   assert.ok(card.homeAction.stepTip.includes('第 3 步'));
 }
 
-// 4. Signature persistence & file name
+// 4. K4 non-slot batch hides unrelated default notices & includes actual practiced trials
+{
+  const k4Batch3 = dttSession({
+    id: 'k4-1',
+    targetId: 'K4',
+    topic: '复述通知',
+    materials: {
+      notice1: '明天带水杯',
+      notice2: '下午去操场玩，带上帽子',
+      notice3: '妈妈五点在门口接你，别乱跑',
+    },
+    score: 0,
+    rounds: [
+      { taskId: 'K4-t9#1', ask: '听好：今天体育课改在室内，不用带跳绳。你说一遍。', answer: '', checks: [], checksHit: [], achievement: 'failed', outcome: 'incorrect', promptLevel: null },
+      { taskId: 'K4-t10#1', ask: '听好：周五要穿校服，还要带一盒彩笔。你说一遍。', answer: '', checks: [], checksHit: [], achievement: 'failed', outcome: 'incorrect', promptLevel: null },
+      { taskId: 'K4-t11#1', ask: '听好：等会儿下课先去洗手，再到门口排队。你说一遍。', answer: '', checks: [], checksHit: [], achievement: 'failed', outcome: 'incorrect', promptLevel: null },
+      { taskId: 'K4-t12#1', ask: '听好这句话，等会儿转告爸爸：晚饭推迟到七点吃。', answer: '', checks: [], checksHit: [], achievement: 'failed', outcome: 'no_response', promptLevel: null },
+    ],
+  });
+  const card = mod.buildDeliveryCardData(k4Batch3);
+  assert.equal(card.materialsLine, null);
+  assert.equal(card.visual.kind, 'dtt');
+  assert.equal(card.visual.trials.length, 4);
+  assert.equal(card.visual.trials[0].ask, '听好：今天体育课改在室内，不用带跳绳。你说一遍。');
+  assert.deepEqual(card.visual.trials[0].results, [{ status: 'failed', label: '错/未答' }]);
+  assert.equal(card.visual.trials[3].ask, '听好这句话，等会儿转告爸爸：晚饭推迟到七点吃。');
+
+  const k4WithSlot = dttSession({
+    id: 'k4-2',
+    targetId: 'K4',
+    topic: '复述通知',
+    materials: { notice1: '明天带跳绳' },
+    rounds: [
+      { taskId: 'K4-t1#1', ask: '听好：明天带跳绳。你说一遍。', answer: '', checks: [], checksHit: [], achievement: 'prompted', outcome: 'correct', promptLevel: 'verbal' },
+      { taskId: 'K4-t1#2', ask: '听好：明天带跳绳。你说一遍。', answer: '', checks: [], checksHit: [], achievement: 'independent', outcome: 'correct', promptLevel: 'independent' },
+    ],
+  });
+  const cardSlot = mod.buildDeliveryCardData(k4WithSlot);
+  assert.ok(cardSlot.materialsLine?.includes('明天带跳绳'));
+  assert.ok(!cardSlot.materialsLine?.includes('下午去操场玩'));
+  assert.equal(cardSlot.visual.trials.length, 1);
+  assert.deepEqual(cardSlot.visual.trials[0].results, [
+    { status: 'verbal', label: '口头' },
+    { status: 'independent', label: '独立' },
+  ]);
+}
+
+// 5. Signature persistence & file name
 {
   mod.saveTeacherSignature('  王老师 · 影子带练  ');
   assert.equal(mod.loadTeacherSignature(), '王老师 · 影子带练');
