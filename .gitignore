@@ -12,6 +12,11 @@ dist
 dist-ssr
 *.local
 
+# Server & Deploy secrets/artifacts
+server/dist/
+deploy/.env
+deploy/web-dist/
+
 # Tauri
 src-tauri/target/
 dist-android/

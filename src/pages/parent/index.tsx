@@ -2,14 +2,16 @@ import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { isParentAreaUnlocked, lockParentArea } from '@/config/parentGate';
 import SetupTab from './SetupTab';
+import CloudTab from './CloudTab';
 import ChildTab from './ChildTab';
 import ActivityTab from './ActivityTab';
 import SecurityTab from './SecurityTab';
 
-type ParentTabId = 'setup' | 'child' | 'activity' | 'security';
+type ParentTabId = 'setup' | 'cloud' | 'child' | 'activity' | 'security';
 
 const TABS: { id: ParentTabId; label: string; emoji: string; desc: string }[] = [
   { id: 'setup', label: '服务配置', emoji: '🔑', desc: '千问 Token Plan 一键配齐' },
+  { id: 'cloud', label: '云账号与同步', emoji: '☁️', desc: '老师家长多设备云同步' },
   { id: 'child', label: '宝贝与护眼', emoji: '🧒', desc: '档案、年龄段与时长管控' },
   { id: 'activity', label: '成长与记录', emoji: '📊', desc: '星星徽章与近期对话回看' },
   { id: 'security', label: '家长锁与关于', emoji: '🛡️', desc: '4 位 PIN 密码与隐私说明' },
@@ -91,6 +93,7 @@ export default function ParentArea() {
         <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-7">
           <div className="mx-auto max-w-4xl">
             {activeTab === 'setup' && <SetupTab />}
+            {activeTab === 'cloud' && <CloudTab />}
             {activeTab === 'child' && <ChildTab />}
             {activeTab === 'activity' && <ActivityTab />}
             {activeTab === 'security' && <SecurityTab />}

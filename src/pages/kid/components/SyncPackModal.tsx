@@ -1,5 +1,11 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { setActiveChildName, upsertChildProfile } from '@/config/childProfiles';
+import {
+  cloudSyncChild,
+  getChildCloudBinding,
+  loadCloudAuth,
+  type CloudSyncOutcome,
+} from '@/config/cloudSync';
 import { loadTeacherSignature } from '@/config/deliveryCard';
 import { STABILITY_LABEL, todayIso, type ExpressionSubject } from '@/config/kidExpression';
 import {
@@ -39,6 +45,25 @@ export function SyncPackModal({
     merged: ReturnType<typeof loadAllLocalBooks>;
   } | null>(null);
   const [mergeDone, setMergeDone] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudResult, setCloudResult] = useState<CloudSyncOutcome | null>(null);
+
+  const cloudAuth = useMemo(() => loadCloudAuth(), []);
+  const cloudBinding = useMemo(() => getChildCloudBinding(student), [student, cloudResult]);
+
+  const handleCloudSyncNow = async () => {
+    setCloudSyncing(true);
+    setCloudResult(null);
+    try {
+      const outcome = await cloudSyncChild(student);
+      setCloudResult(outcome);
+      if (outcome.ok && (outcome.pulledAdded > 0 || outcome.pulledUpdated > 0)) {
+        onMerged(student);
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
 
   const localBooks = useMemo(() => loadAllLocalBooks(), []);
 
@@ -134,6 +159,41 @@ export function SyncPackModal({
             ✕
           </button>
         </div>
+
+        {/* 云端一键同步快捷条（已绑定云档案时直接一键同步，断网仍走下方离线包） */}
+        {cloudAuth && cloudBinding ? (
+          <div className="mt-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-sky-900">
+                ☁️ 已绑定云端档案「{cloudBinding.cloudName}」（{cloudAuth.user.displayName}）
+              </div>
+              <button
+                type="button"
+                data-testid="cloud-sync-now"
+                disabled={cloudSyncing}
+                onClick={() => void handleCloudSyncNow()}
+                className="h-12 rounded-xl bg-sky-600 px-4 text-xs font-extrabold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+              >
+                {cloudSyncing ? '云同步中...' : '☁️ 立即双向同步'}
+              </button>
+            </div>
+            {cloudResult && (
+              <p
+                className={`mt-2 text-xs font-bold ${
+                  cloudResult.ok ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {cloudResult.ok
+                  ? `✅ 同步完成：上传 ${cloudResult.pushedSessions} 条，拉取新增 ${cloudResult.pulledAdded} 条、更新 ${cloudResult.pulledUpdated} 条。`
+                  : `⚠️ ${cloudResult.error}`}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
+            💡 提示：前往「家长中心 → ☁️ 云账号与同步」登录绑定孩子后，可开启多设备自动云同步，无需手动互传文件。
+          </div>
+        )}
 
         {/* 切页按钮 */}
         <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1">

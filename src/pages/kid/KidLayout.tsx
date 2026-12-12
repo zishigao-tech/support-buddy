@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { LIFE_MODULE } from '@/config/chainModule';
+import { cloudSyncAllBoundChildren, loadCloudAuth } from '@/config/cloudSync';
 import { isLessonAreaUnlocked, lessonUnlockLeftMinutes } from '@/config/lessonGate';
 import { COGNITION_MODULE, EXPRESSION_MODULE } from '@/config/lessonModules';
 import { unlockParentArea } from '@/config/parentGate';
@@ -321,6 +322,16 @@ function KidShell() {
 }
 
 export default function KidLayout() {
+  useEffect(() => {
+    const runQuietSync = () => {
+      if (!loadCloudAuth()) return;
+      void cloudSyncAllBoundChildren();
+    };
+    runQuietSync();
+    window.addEventListener('online', runQuietSync);
+    return () => window.removeEventListener('online', runQuietSync);
+  }, []);
+
   return (
     <KidProvider>
       <KidShell />
